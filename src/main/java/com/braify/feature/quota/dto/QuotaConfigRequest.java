@@ -16,4 +16,7 @@ public class QuotaConfigRequest {
 
     /** Max API calls per month (-1 = unlimited). */
     private int  maxApiCallsPerMonth;
+
+    /** Max SMS per month (-1 = unlimited); null keeps the current value. */
+    private Integer maxSmsPerMonth;
 }

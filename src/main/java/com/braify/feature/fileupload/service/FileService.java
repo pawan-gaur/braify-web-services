@@ -112,31 +112,28 @@ public class FileService {
             throw new RuntimeException("Failed to read file bytes: " + e.getMessage(), e);
         }
         return store(org, cfg, bytes, file.getOriginalFilename(), file.getContentType(),
-                meta, uploader, createdById, true);
+                meta, uploader, createdById);
     }
 
     /**
      * Stores a file Braify generated itself (e.g. a bulk-PDF ZIP) in the org's Files.
-     * Unlike {@link #upload}, it does not count as a generated document (the PDFs inside were
-     * already counted) and skips the org's upload type / size allow-list; storage quota still applies.
+     * Unlike {@link #upload}, it skips the org's upload type / size allow-list; storage quota still applies.
      */
     public FileUploadResponse storeGenerated(String orgId, byte[] bytes, String filename, String contentType,
                                              FileMetadataRequest meta, String uploader, String createdById) {
         Organization org = requireOrg(orgId);
         OrgCloudConfig cfg = requireCloudConfig(org);
-        return store(org, cfg, bytes, filename, contentType, meta, uploader, createdById, false);
+        return store(org, cfg, bytes, filename, contentType, meta, uploader, createdById);
     }
 
     private FileUploadResponse store(Organization org, OrgCloudConfig cfg, byte[] bytes,
                                      String originalFilename, String contentType,
-                                     FileMetadataRequest meta, String uploader, String createdById,
-                                     boolean countAsDocument) {
+                                     FileMetadataRequest meta, String uploader, String createdById) {
         String orgId = org.getId();
         long   fileSizeBytes = bytes.length;
         double fileSizeMb    = Math.round((fileSizeBytes / (1024.0 * 1024.0)) * 1000.0) / 1000.0;
 
-        // ── Quota checks ──────────────────────────────────────────────────────
-        if (countAsDocument) quotaService.checkAndIncrementDocs(orgId);
+        // ── Quota: files count toward storage only (not the monthly documents allowance) ──
         checkStorageQuota(orgId, fileSizeMb);
 
         // ── Store the bytes (StorageService picks the bucket and key) ─────────────

@@ -48,6 +48,7 @@ public class SignerInboxService {
             ESignDocument.Status.PENDING, ESignDocument.Status.IN_REVIEW, ESignDocument.Status.PARTIALLY_SIGNED);
 
     private final MongoTemplate            mongoTemplate;
+    private final com.braify.feature.esign.service.ESignEmailNormalization emailNormalization;
     private final ESignDocumentRepository  docRepo;
     private final OrganizationRepository   orgRepo;
     private final ESignTokenService        tokenService;
@@ -309,10 +310,22 @@ public class SignerInboxService {
     }
 
     /**
-     * Mongo criteria for "documents related to this email". Emails were not normalized
-     * historically, so the match is an anchored, case-insensitive exact match.
+     * Mongo criteria for "documents related to this email". Stored emails are normalized
+     * ({@link com.braify.feature.esign.service.ESignEmailNormalization}), so this is an exact,
+     * index-backed match — until the one-time migration of older documents has finished, it
+     * falls back to an anchored, case-insensitive regex.
      */
     private Criteria matchCriteria(String email) {
+        String normalized = SignerEmails.normalize(email);
+        if (emailNormalization.migrated()) {
+            return new Criteria().andOperator(
+                    Criteria.where("status").ne(ESignDocument.Status.DRAFT),
+                    new Criteria().orOperator(
+                            Criteria.where("signatories.email").is(normalized),
+                            Criteria.where("clientEmail").is(normalized),
+                            Criteria.where("ccEmails").is(normalized),
+                            Criteria.where("completionCcEmails").is(normalized)));
+        }
         Pattern exact = Pattern.compile("^" + Pattern.quote(email.trim()) + "$", Pattern.CASE_INSENSITIVE);
         return new Criteria().andOperator(
                 Criteria.where("status").ne(ESignDocument.Status.DRAFT),

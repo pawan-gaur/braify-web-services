@@ -123,7 +123,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             // A usage-lookup failure must not turn into "invalid API key" — fail open and log.
             String limitMsg = null;
             try {
-                limitMsg = quotaService.apiCallLimitMessage(key.getOrgId());
+                limitMsg = quotaService.tryConsumeApiCall(key.getOrgId());   // atomic check + count
             } catch (Exception e) {
                 log.warn("API call limit check failed for org {}: {}", key.getOrgId(), e.getMessage());
             }

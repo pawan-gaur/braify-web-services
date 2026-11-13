@@ -200,8 +200,20 @@ public class ESignTemplateService {
             else p.setSignatoryId(signatoryIds.get(Math.min(Math.max(f.getRoleIndex(), 0), signatoryIds.size() - 1)));
             return p;
         }).toList();
-        DocumentResponse result = placements.isEmpty() ? created
-                : documentService.saveFields(created.getId(), placements, principal, ip, ua);
+        DocumentResponse result;
+        try {
+            result = placements.isEmpty() ? created
+                    : documentService.saveFields(created.getId(), placements, principal, ip, ua);
+        } catch (RuntimeException e) {
+            // Don't leave a half-built draft behind.
+            try {
+                fieldRepo.deleteByDocumentId(created.getId());
+                docRepo.deleteById(created.getId());
+            } catch (Exception cleanup) {
+                log.warn("Couldn't remove draft {} after a failed template use: {}", created.getId(), cleanup.getMessage());
+            }
+            throw e;
+        }
 
         tpl.setUseCount(tpl.getUseCount() + 1);
         tpl.setLastUsedAt(LocalDateTime.now());

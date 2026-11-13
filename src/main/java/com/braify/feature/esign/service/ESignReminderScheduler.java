@@ -20,14 +20,18 @@ import org.springframework.stereotype.Component;
 public class ESignReminderScheduler {
 
     private final ESignDocumentService documentService;
+    private final com.braify.shared.SchedulerLock schedulerLock;
 
     @Scheduled(fixedDelay = 3_600_000) // every 1 hour
     public void sendDueReminders() {
-        try {
-            documentService.runAutomaticReminderSweep();
-        } catch (Exception e) {
-            // Never let a scheduler tick die permanently on one bad document/org.
-            log.error("[ESignReminder] Automatic reminder sweep failed: {}", e.getMessage(), e);
-        }
+        // Only one node runs this per interval (multi-instance safe).
+        schedulerLock.runLocked("esign-reminders", java.time.Duration.ofMinutes(55), () -> {
+            try {
+                documentService.runAutomaticReminderSweep();
+            } catch (Exception e) {
+                // Never let a scheduler tick die permanently on one bad document/org.
+                log.error("[ESignReminder] Automatic reminder sweep failed: {}", e.getMessage(), e);
+            }
+        });
     }
 }

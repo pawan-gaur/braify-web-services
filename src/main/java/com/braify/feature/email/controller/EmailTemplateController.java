@@ -145,7 +145,7 @@ public class EmailTemplateController {
     public List<EmailTemplateVersion> getVersions(@Parameter(description = "Template ID") @PathVariable String id,
                                                   Authentication auth) {
         log.debug("GET /api/email-templates/{}/versions", id);
-        emailTemplateService.findById(id, getUser(auth));   // org access check (404 if not accessible)
+        emailTemplateService.findOwned(id, getUser(auth));   // owner-only (shared orgs don't see history)
         return versionService.getVersions(id);
     }
 
@@ -154,7 +154,7 @@ public class EmailTemplateController {
     public EmailTemplateVersion getVersion(@Parameter(description = "Template ID") @PathVariable String id,
                                            @Parameter(description = "Version number") @PathVariable int version,
                                            Authentication auth) {
-        emailTemplateService.findById(id, getUser(auth));   // org access check (404 if not accessible)
+        emailTemplateService.findOwned(id, getUser(auth));   // owner-only (shared orgs don't see history)
         return versionService.getVersion(id, version);
     }
 

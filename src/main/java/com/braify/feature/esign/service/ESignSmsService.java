@@ -40,6 +40,7 @@ public class ESignSmsService {
     private final PlanAccessService      planAccessService;
     private final QuotaService           quotaService;
     private final OrganizationRepository orgRepo;
+    private final com.braify.feature.smsoptout.SmsOptOutService optOutService;
 
     @Value("${app.base-url:https://braify.com}")
     private String baseUrl;
@@ -66,6 +67,14 @@ public class ESignSmsService {
         try {
             Organization org = orgRepo.findById(doc.getOrgId()).orElse(null);
             if (org == null || !planAccessService.smsEnabled(org)) return false;
+            if (optOutService.isOptedOut(s.getPhone())) {
+                log.info("SMS reminder skipped for doc {} signatory {}: number opted out (STOP)", doc.getId(), s.getId());
+                return false;
+            }
+            if (!quotaService.tryConsumeSms(doc.getOrgId())) {
+                log.warn("SMS reminder skipped for doc {}: org {} reached its monthly SMS limit", doc.getId(), doc.getOrgId());
+                return false;
+            }
 
             String token = tokenService.reissueSigningToken(doc, s);   // reuses the active link
             String code = shortLinks.create("/sign/" + token, doc.getOrgId(),
@@ -74,8 +83,12 @@ public class ESignSmsService {
                             : java.time.Instant.now().plus(java.time.Duration.ofDays(7)));
             String link = baseUrl.replaceAll("/+$", "") + "/s/" + code;
 
-            smsDispatcher.sendSms(doc.getOrgId(), s.getPhone(), body(org.getName(), doc, link));
-            quotaService.incrementSms(doc.getOrgId());
+            try {
+                smsDispatcher.sendSms(doc.getOrgId(), s.getPhone(), body(org.getName(), doc, link));
+            } catch (Exception sendFailed) {
+                quotaService.refundSms(doc.getOrgId());   // nothing was delivered — give the allowance back
+                throw sendFailed;
+            }
             auditService.log(doc.getId(), "system", ESignAuditEvent.ActorType.SYSTEM,
                     ESignAuditEvent.EventType.DOCUMENT_SENT, null, null,
                     Map.of("action", "SMS_REMINDER_SENT", "signatory", s.getEmail() != null ? s.getEmail() : ""));
