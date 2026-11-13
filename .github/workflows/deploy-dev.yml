@@ -48,6 +48,19 @@ jobs:
           target:   "/opt/braify-web-services/"
           strip_components: 1
 
+      # Server scripts / nginx snippets (ops/) — copied so they can be run on the box:
+      #   sudo bash /opt/braify-web-services/ops/server-setup.sh
+      # Nothing here is applied automatically.
+      - name: Upload server scripts
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host:     ${{ secrets.DEV_EC2_HOST }}
+          username: ${{ secrets.DEV_EC2_USERNAME }}
+          key:      ${{ secrets.DEV_EC2_SSH_KEY }}
+          source:   "ops"
+          target:   "/opt/braify-web-services/"
+          overwrite: true
+
       # ── 5. Restart service ─────────────────────────────────────────────
       - name: Restart braify-web-services (dev)
         uses: appleboy/ssh-action@v1.0.3
