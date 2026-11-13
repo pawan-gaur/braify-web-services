@@ -2,13 +2,11 @@ package com.braify.feature.esign.service;
 
 import com.braify.feature.esign.model.ESignDocument;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.mongodb.core.MongoTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
 
 class ESignEmailNormalizationTest {
 
@@ -20,7 +18,7 @@ class ESignEmailNormalizationTest {
                 .completionCcEmails(new ArrayList<>(List.of("Done@X.com")))
                 .signatories(new ArrayList<>(List.of(ESignDocument.Signatory.builder().email("Jane@Example.COM").build())))
                 .build();
-        new ESignEmailNormalization(mock(MongoTemplate.class)).onBeforeConvert(doc, "esign_documents");
+        new ESignEmailNormalizingCallback().onBeforeConvert(doc, "esign_documents");
         assertThat(doc.getClientEmail()).isEqualTo("client@example.com");
         assertThat(doc.getCcEmails()).containsExactly("cc@x.com", "other@x.com");   // de-duplicated
         assertThat(doc.getCompletionCcEmails()).containsExactly("done@x.com");
