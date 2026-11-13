@@ -231,7 +231,7 @@ public class ExternalApiController {
     @GetMapping("/esign/documents")
     @Operation(summary = "List e-sign documents",
                description = "Paginated e-sign documents of the caller's organisation, newest first. "
-                       + "Optional `status` filter (DRAFT, PENDING, IN_REVIEW, SIGNED, COMPLETED, EXPIRED, CANCELLED). "
+                       + "Optional `status` filter (DRAFT, PENDING, IN_REVIEW, PARTIALLY_SIGNED, SIGNED, COMPLETED, EXPIRED, CANCELLED). "
                        + "Returns `{ content, page, size, totalElements, totalPages }`.")
     public Map<String, Object> listEsignDocuments(@RequestParam(defaultValue = "0") int page,
                                                   @RequestParam(defaultValue = "20") int size,

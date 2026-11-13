@@ -1,6 +1,6 @@
 # Spec — MFA / 2FA (TOTP)
 
-**Status:** Draft for review · **Effort:** Medium-low (~2–3 days) · **Risk:** Low (additive; users without MFA are unaffected)
+**Status:** Implemented (`MfaService`, `/api/auth/mfa/*`) · **Effort:** Medium-low (~2–3 days) · **Risk:** Low (additive; users without MFA are unaffected)
 
 ## Goal
 Authenticator-app (TOTP, RFC 6238) second factor at login, with one-time recovery codes, **governed by a per-organization policy that PLATFORM_ADMIN controls**. Built on the **existing** email/password + JWT + `UserSession` model — no change to how sessions/JWTs work after login.

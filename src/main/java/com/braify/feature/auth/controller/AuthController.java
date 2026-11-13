@@ -67,7 +67,7 @@ public class AuthController {
     @Value("${app.cookie-secure:false}")
     private boolean cookieSecure;
 
-    @Value("${jwt.refresh-token-hours:8}")
+    @Value("${jwt.refresh-token-hours:9}")
     private int refreshTokenHours;
 
     @PostMapping("/login")
@@ -275,7 +275,10 @@ public class AuthController {
     public ResponseEntity<UserResponse> me(Authentication auth) {
         log.debug("GET /api/auth/me");
         UserDetailsImpl ud = (UserDetailsImpl) auth.getPrincipal();
-        return ResponseEntity.ok(userService.toResponse(ud.getAppUser()));
+        UserResponse resp = userService.toResponse(ud.getAppUser());
+        // Re-derived on every load so a page refresh can't skip the forced MFA set-up.
+        resp.setMustSetupMfa(mfaService.requirementAtLogin(ud.getAppUser()) == MfaService.MfaRequirement.MUST_SETUP);
+        return ResponseEntity.ok(resp);
     }
 
     // ── Invite / Password reset ──────────────────────────────────────────────

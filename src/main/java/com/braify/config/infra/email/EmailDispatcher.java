@@ -77,11 +77,6 @@ public class EmailDispatcher {
         return sendTemplatedEmail(orgId, email, templateName, DEFAULT_SUBJECT, placeholders, attachments);
     }
 
-    public EmailSendResult sendCareEmail(String orgId, String email, String templateName,
-                                         Map<String, Object> placeholders) {
-        return sendTemplatedEmail(orgId, email, templateName, DEFAULT_SUBJECT, placeholders, Collections.emptyList());
-    }
-
     // ── Inline HTML sends ──────────────────────────────────────────────────────
 
     public EmailSendResult sendHtmlEmail(String orgId, String email, String subject,

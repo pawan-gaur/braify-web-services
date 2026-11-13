@@ -48,7 +48,13 @@ jwt:
   # MUST be provided via the JWT_SECRET env var (>=32 chars, random). No usable default —
   # JwtUtil fails fast on startup if it is missing/short so the app never signs with a weak key.
   secret: "${JWT_SECRET}"
-  expiration-hours: 9
+  # Access token lifetime (minutes); silently re-minted through the refresh cookie.
+  access-minutes: ${JWT_ACCESS_MINUTES:540}
+  # Refresh cookie lifetime (hours) — must be >= the access token's, or a user is logged out
+  # while their access token is still valid. The app warns at startup if it isn't.
+  refresh-token-hours: ${JWT_REFRESH_TOKEN_HOURS:9}
+  # Inactive (logged-out / revoked) session records older than this are purged.
+  session-retention-hours: ${JWT_SESSION_RETENTION_HOURS:24}
 
 app:
   # AES-256-GCM encryption for sensitive at-rest fields (cloud credentials, etc.)
@@ -56,10 +62,10 @@ app:
   # The key is hashed with SHA-256 internally so any length works, but use 32+ characters.
   encryption:
     secret: "${ENCRYPTION_SECRET}"
-  frontend-url: http://localhost:5173
-  base-url: http://localhost:5173
+  frontend-url: "${APP_FRONTEND_URL:http://localhost:5173}"
+  base-url: "${APP_BASE_URL:http://localhost:5173}"
   cors:
-    allowed-origins: "http://localhost:5173,http://localhost:3000"
+    allowed-origins: "${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}"
   # Bulk-email open/click/unsubscribe tracking. base-url MUST be an origin that email
   # clients can reach and that routes /api/* to this backend (in prod that is the public
   # site origin, which reverse-proxies /api to :8080). Defaults to app.base-url. The
@@ -132,7 +138,8 @@ stripe:
   webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
 
 resend:
-  api-key: "${RESEND_KEY}"
+  # RESEND_API_KEY everywhere; RESEND_KEY still accepted for older env files.
+  api-key: "${RESEND_API_KEY:${RESEND_KEY:}}"
   from-email: "${RESEND_FROM_EMAIL}"
   # Optional separate sender for sign-in codes — use a different subdomain than bulk/marketing mail
   # (e.g. "Braify <no-reply@notify.yourdomain.com>") so Gmail keeps them out of Promotions.
@@ -182,12 +189,6 @@ bulkemail:
     # Migrate legacy campaigns (embedded rows) to the recipients collection at startup.
     # Leave on; when off, each legacy campaign is still migrated lazily on first access.
     enabled: ${BULK_EMAIL_MIGRATION_ENABLED:true}
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info
 
 # Logging
 logging:

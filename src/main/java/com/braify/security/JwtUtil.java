@@ -57,8 +57,15 @@ public class JwtUtil {
                     "jwt.secret is too short (" + secret.trim().length() + " chars). Use a random value of at least 32 characters.");
         }
         signingKey = deriveKey(secret);
-        parser = Jwts.parser().verifyWith(signingKey).build();
+        parser = Jwts.parser().verifyWith(signingKey).build();        if (refreshTokenHours * 60L < accessMinutes) {
+            log.warn("jwt.refresh-token-hours ({}h) is shorter than jwt.access-minutes ({}min): users are logged out "
+                    + "before their access token expires. Set JWT_REFRESH_TOKEN_HOURS >= access lifetime.", refreshTokenHours, accessMinutes);
+        }
     }
+
+    /** Only read to warn about a refresh cookie that expires before the access token. */
+    @Value("${jwt.refresh-token-hours:9}")
+    private int refreshTokenHours;
 
     /** HMAC key derived once from the secret (was re-derived on every sign/parse). */
     private SecretKey signingKey;

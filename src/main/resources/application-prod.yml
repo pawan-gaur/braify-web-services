@@ -39,7 +39,13 @@ spring:
 # JWT Secret
 jwt:
   secret: "${JWT_SECRET}"
-  expiration-hours: 9
+  # Access token lifetime (minutes); silently re-minted through the refresh cookie.
+  access-minutes: ${JWT_ACCESS_MINUTES:540}
+  # Refresh cookie lifetime (hours) — must be >= the access token's, or a user is logged out
+  # while their access token is still valid. The app warns at startup if it isn't.
+  refresh-token-hours: ${JWT_REFRESH_TOKEN_HOURS:9}
+  # Inactive (logged-out / revoked) session records older than this are purged.
+  session-retention-hours: ${JWT_SESSION_RETENTION_HOURS:24}
 
 app:
   # AES-256-GCM encryption key for sensitive at-rest fields (cloud credentials)
@@ -73,7 +79,7 @@ springdoc:
 
 # Resend Configuration
 resend:
-  api-key: "${RESEND_API_KEY}"
+  api-key: "${RESEND_API_KEY:${RESEND_KEY:}}"
   from-email: "${RESEND_FROM_EMAIL}"
   # Optional separate sender for sign-in codes — use a different subdomain than bulk/marketing mail
   # (e.g. "Braify <no-reply@notify.yourdomain.com>") so Gmail keeps them out of Promotions.
