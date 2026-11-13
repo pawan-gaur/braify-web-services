@@ -22,8 +22,17 @@ public class SmsOptOutService {
     private final MongoTemplate mongoTemplate;
 
     public boolean isOptedOut(String phone) {
-        String p = ESignSmsService.normalizePhone(phone);
+        String p = normalize(phone);
         return p != null && mongoTemplate.findById(p, SmsOptOut.class) != null;
+    }
+
+    /** E.164, or null when blank / not an international number (inbound senders can be short codes). */
+    static String normalize(String phone) {
+        try {
+            return ESignSmsService.normalizePhone(phone);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /**
@@ -32,7 +41,7 @@ public class SmsOptOutService {
      * @return "OPTED_OUT", "OPTED_IN" or "IGNORED"
      */
     public String handleInbound(String from, String body) {
-        String phone = ESignSmsService.normalizePhone(from);
+        String phone = normalize(from);
         if (phone == null || body == null) return "IGNORED";
         String word = body.trim().split("\\s+")[0].replaceAll("[^A-Za-z]", "").toUpperCase(Locale.ROOT);
         if (STOP.contains(word)) {

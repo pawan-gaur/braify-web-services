@@ -23,7 +23,7 @@ jobs:
 
       # ── 3. Build JAR ───────────────────────────────────────────────────
       - name: Build with Maven
-        run: mvn clean package -DskipTests
+        run: mvn -B clean package   # unit tests run here; a failure stops the deploy
 
       # Rename to a fixed filename so the systemd service doesn't need to
       # change every time the version number bumps
