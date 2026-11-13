@@ -45,7 +45,7 @@ public class SignupService {
     /** Step 1 — validate the form and email a verification code. */
     public void start(SignupRequest req, String userAgent, String ip) {
         String email = validate(req);
-        emailOtpService.issue(email, fullName(req), userAgent, ip);
+        emailOtpService.issue(email, com.braify.feature.signer.model.EmailOtp.Purpose.SIGNUP, fullName(req), userAgent, ip);
         log.info("Sign-up code requested for '{}' (org '{}')", email, req.getOrganizationName().trim());
     }
 
@@ -55,7 +55,7 @@ public class SignupService {
         if (req.getCode() == null || req.getCode().isBlank()) {
             throw new IllegalArgumentException("Enter the code we emailed you.");
         }
-        emailOtpService.verify(email, req.getCode());
+        emailOtpService.verify(email, com.braify.feature.signer.model.EmailOtp.Purpose.SIGNUP, req.getCode(), ip);
 
         // Re-check: the address could have been registered between the two steps.
         if (!userRepository.findByEmailIgnoreCase(email).isEmpty()) {

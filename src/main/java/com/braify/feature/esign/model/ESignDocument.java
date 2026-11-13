@@ -78,6 +78,9 @@ public class ESignDocument {
     @Builder.Default
     private Status status = Status.DRAFT;
 
+    /** View-only (CC) links issued at or before this instant no longer open — set on cancel / revoke. */
+    private LocalDateTime viewLinksRevokedAt;
+
     /* ── Client ────────────────────────────────────────────────────────── */
     private String       clientEmail;
     private String       clientName;

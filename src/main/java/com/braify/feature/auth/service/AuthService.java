@@ -46,6 +46,7 @@ public class AuthService {
     private final EmailOtpService         emailOtpService;
     private final SignerAuthService       signerAuthService;
     private final SignerInboxService      signerInboxService;
+    private final com.braify.shared.AsyncRunner asyncRunner;
 
     private static final int MAX_SESSIONS = 3;
 
@@ -123,10 +124,17 @@ public class AuthService {
      * Emails a one-time sign-in code when the address belongs to an active Braify user or
      * to an e-sign recipient (has a signer account or any sent document). Unknown emails are
      * silently ignored — the caller always returns the same generic response.
+     *
+     * <p>The lookups and the send run off the request thread, so the response time is the same
+     * for known and unknown emails (no account enumeration by timing).
      */
     public void requestLoginOtp(String rawEmail, String ipAddress, String userAgent) {
         String email = SignerEmails.normalize(rawEmail);
         if (email == null) throw new IllegalArgumentException("Email is required");
+        com.braify.shared.AsyncRunner.runOrInline(asyncRunner, () -> issueLoginOtpIfEligible(email, ipAddress, userAgent));
+    }
+
+    private void issueLoginOtpIfEligible(String email, String ipAddress, String userAgent) {
 
         Optional<AppUser> found = findUserByEmail(email);
         if (found.isPresent() && !found.get().isActive()) {
@@ -144,7 +152,7 @@ public class AuthService {
         String name = user.map(u -> joinName(u.getFirstName(), u.getLastName()))
                 .filter(n -> !n.isBlank())
                 .orElseGet(() -> signerAuthService.displayName(email));
-        emailOtpService.issue(email, name, userAgent, ipAddress);
+        emailOtpService.issue(email, com.braify.feature.signer.model.EmailOtp.Purpose.LOGIN, name, userAgent, ipAddress);
     }
 
     private static String joinName(String first, String last) {
@@ -160,7 +168,13 @@ public class AuthService {
         String email = SignerEmails.normalize(rawEmail);
         if (email == null) throw new IllegalArgumentException("Email is required");
 
-        emailOtpService.verify(email, code);
+        try {
+            emailOtpService.verify(email, com.braify.feature.signer.model.EmailOtp.Purpose.LOGIN, code, ipAddress);
+        } catch (IllegalArgumentException wrongCode) {
+            // A wrong code counts toward the account lockout, exactly like a wrong password.
+            findUserByEmail(email).filter(AppUser::isActive).ifPresent(this::registerFailedAttempt);
+            throw wrongCode;
+        }
 
         Optional<AppUser> userOpt = findUserByEmail(email);
         if (userOpt.isPresent()) {

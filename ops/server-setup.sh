@@ -50,6 +50,9 @@ command -v nginx >/dev/null || { echo "   nginx not installed — skipping"; exi
 SITE_REAL=$(readlink -f "$SITE" 2>/dev/null || true)
 [ -f "$SITE_REAL" ] || { echo "   site file $SITE not found (set BRAIFY_NGINX_SITE=...) — skipping nginx"; exit 0; }
 
+grep -q 'X-Real-IP' "$SITE_REAL" && echo "   X-Real-IP header: forwarded" \
+  || echo "   WARNING: no 'proxy_set_header X-Real-IP \$remote_addr;' in $SITE_REAL — add it to the /api proxy locations (see README)"
+
 if [ $CHECK = 1 ]; then
   echo "   would install: conf.d/braify-limits.conf, snippets/braify-security.conf, snippets/braify-api-limits.conf"
   grep -q 'braify-security.conf'   "$SITE_REAL" && echo "   scanner block: already included"   || echo "   scanner block: would be included in the 443 server blocks"

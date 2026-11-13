@@ -89,7 +89,7 @@ public class SignerController {
                 ? java.util.stream.Stream.of(ud.getAppUser().getFirstName(), ud.getAppUser().getLastName())
                         .filter(n -> n != null && !n.isBlank()).collect(java.util.stream.Collectors.joining(" "))
                 : signerAuthService.displayName(email(auth));
-        emailOtpService.issue(email(auth), name, http.getHeader("User-Agent"), clientIp(http));
+        emailOtpService.issue(email(auth), com.braify.feature.signer.model.EmailOtp.Purpose.SIGNER_VERIFY, name, http.getHeader("User-Agent"), clientIp(http));
         return ResponseEntity.ok(Map.of(
                 "resendAfterSeconds", emailOtpService.getResendSeconds(),
                 "ttlMinutes", emailOtpService.getTtlMinutes()));
@@ -100,7 +100,7 @@ public class SignerController {
     public ResponseEntity<Map<String, Boolean>> confirmEmailVerification(@RequestBody Map<String, String> body,
                                                                           Authentication auth, HttpServletRequest http) {
         UserSession session = currentSession(http);
-        emailOtpService.verify(email(auth), body.get("code"));
+        emailOtpService.verify(email(auth), com.braify.feature.signer.model.EmailOtp.Purpose.SIGNER_VERIFY, body.get("code"), clientIp(http));
         session.setEmailVerified(true);
         sessionRepository.save(session);
         log.info("Signer inbox: mailbox confirmed for '{}' (session {})", email(auth), session.getId());
@@ -209,10 +209,6 @@ public class SignerController {
     }
 
     private static String clientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) return xff.split(",")[0].trim();
-        String xRealIp = request.getHeader("X-Real-IP");
-        if (xRealIp != null && !xRealIp.isBlank()) return xRealIp.trim();
-        return request.getRemoteAddr();
+        return com.braify.shared.ClientIp.of(request);
     }
 }

@@ -34,3 +34,16 @@ To roll back:
 ls -1t /var/www/braify-web-app-releases/
 sudo ln -sfn /var/www/braify-web-app-releases/<older-sha> /var/www/braify-web-app.next && sudo mv -Tf /var/www/braify-web-app.next /var/www/braify-web-app
 ```
+
+## One-time AWS setting: require IMDSv2
+This protects the EC2 instance credentials even if a server-side request forgery ever gets through. The old metadata API (IMDSv1) answers plain GET requests, so an attacker who tricks the server into fetching a URL could read credentials from it. IMDSv2 requires a token obtained by a PUT request first.
+
+In the console, go to **EC2 → Instances → (instance) → Actions → Instance settings → Modify instance metadata options**. Set **IMDSv2 = Required**, set the hop limit to **1**, and save. The app does not use the metadata service, so this changes nothing for Braify.
+
+## nginx must forward the client IP
+The backend reads the visitor's IP from `X-Real-IP`, or else from the last `X-Forwarded-For` hop. It uses that IP for audit logs, signing evidence and per-IP sign-in code limits. Check that every `location` that proxies to `:8080` has:
+```nginx
+proxy_set_header X-Real-IP       $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+Run `server-setup.sh --check` to report whether they're present.

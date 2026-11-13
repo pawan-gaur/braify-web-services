@@ -45,6 +45,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
     private final OrgApiKeyService orgApiKeyService;
     private final com.braify.feature.quota.service.QuotaService quotaService;
+    private final OrgFeatureAccessService featureAccess;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -88,6 +89,13 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                     orgApiKeyService.recordRejectedCall(key.getId());
                     writeJson(response, HttpServletResponse.SC_FORBIDDEN,
                             Map.of("error", "Feature not allowed for this API key"));
+                    return;
+                }
+                // The org may have lost the feature after the key was created.
+                if (!featureAccess.orgHasFeature(key.getOrgId(), feature)) {
+                    orgApiKeyService.recordRejectedCall(key.getId());
+                    writeJson(response, HttpServletResponse.SC_FORBIDDEN,
+                            Map.of("error", "Feature not enabled for this organisation"));
                     return;
                 }
             }

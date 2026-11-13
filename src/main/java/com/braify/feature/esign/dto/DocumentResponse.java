@@ -19,6 +19,7 @@ public class DocumentResponse {
     private String bulkBatchId;
     private List<String> ccEmails;            // CC on the signing invitation
     private List<String> completionCcEmails;  // recipients of the final signed PDF
+    private java.time.LocalDateTime viewLinksRevokedAt;   // CC view links issued before this no longer open
 
     /* ── Signatories ───────────────────────────────────────────────────── */
     private String signingMode;               // PARALLEL | SEQUENTIAL
@@ -169,6 +170,7 @@ public class DocumentResponse {
                 .bulkBatchId(doc.getBulkBatchId())
                 .ccEmails(doc.getCcEmails())
                 .completionCcEmails(doc.getCompletionCcEmails())
+                .viewLinksRevokedAt(doc.getViewLinksRevokedAt())
                 .signingMode(doc.getSigningMode() != null ? doc.getSigningMode().name() : null)
                 .signatories(doc.getSignatories() == null ? List.of()
                         : doc.getSignatories().stream().map(SignatoryResponse::from).toList())

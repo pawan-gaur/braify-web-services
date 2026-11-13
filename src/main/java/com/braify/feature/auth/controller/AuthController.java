@@ -218,23 +218,10 @@ public class AuthController {
     }
 
     /**
-     * Resolves the real client IP address when the app is behind a reverse proxy (Nginx).
-     * Priority: X-Forwarded-For → X-Real-IP → getRemoteAddr()
-     *
-     * X-Forwarded-For may contain a comma-separated chain (client, proxy1, proxy2…);
-     * the first entry is always the originating client.
+     * The client IP as forwarded by nginx — see {@link com.braify.shared.ClientIp}.
      */
     private String extractClientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            // Take the first IP in the chain — that's the real client
-            return xff.split(",")[0].trim();
-        }
-        String xRealIp = request.getHeader("X-Real-IP");
-        if (xRealIp != null && !xRealIp.isBlank()) {
-            return xRealIp.trim();
-        }
-        return request.getRemoteAddr();
+        return com.braify.shared.ClientIp.of(request);
     }
 
     @PostMapping("/logout")

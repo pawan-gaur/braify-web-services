@@ -205,10 +205,7 @@ public class AuditLogService {
             var attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
             if (attrs == null) return null;
             HttpServletRequest req = attrs.getRequest();
-            String xff = req.getHeader("X-Forwarded-For");
-            return (xff != null && !xff.isBlank())
-                    ? xff.split(",")[0].trim()
-                    : req.getRemoteAddr();
+            return com.braify.shared.ClientIp.of(req);
         } catch (Exception e) { return null; }
     }
 

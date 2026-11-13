@@ -179,7 +179,7 @@ public class AuditLog {
 
     // ── Compliance fields ─────────────────────────────────────────────────────
 
-    /** Client IP address.  X-Forwarded-For aware; picks the first hop. */
+    /** Client IP address.  Proxy-aware (see ClientIp): X-Real-IP, else the last X-Forwarded-For hop. */
     private String ipAddress;
 
     /** HTTP User-Agent header of the requesting client. */

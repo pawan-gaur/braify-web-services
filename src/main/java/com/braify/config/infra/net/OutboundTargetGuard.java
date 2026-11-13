@@ -7,6 +7,10 @@ import java.net.URI;
  * Blocks server-side requests to internal addresses (SSRF). Use it before connecting to any
  * host or URL that a tenant can configure — PDF template resources, an org's HTTP SMS endpoint,
  * an org's SMTP host. Platform-Admin configuration may still point at internal hosts.
+ *
+ * <p>DNS rebinding: the check and the later connect both resolve through the JVM's DNS cache,
+ * which {@code PdfGeneratorApplication} pins to 60s regardless of the record's TTL, so the
+ * connect sees the addresses checked here. Defence in depth on EC2: require IMDSv2 (ops/README.md).
  */
 public final class OutboundTargetGuard {
 
