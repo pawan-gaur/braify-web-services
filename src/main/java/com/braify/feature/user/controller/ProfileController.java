@@ -33,6 +33,7 @@ public class ProfileController {
     private final PasswordEncoder passwordEncoder;
     private final AuditLogService auditLogService;
     private final UserService userService;
+    private final com.braify.feature.user.service.UserSummaryService userSummaryService;
     private final StorageService storageService;
     private final com.braify.feature.auth.service.PasswordPolicyService passwordPolicyService;
     private final com.braify.feature.platform.service.PlatformSettingsService platformSettingsService;
@@ -175,6 +176,12 @@ public class ProfileController {
 
         log.info("Avatar {} for user '{}'", fileId.isEmpty() ? "removed" : "updated", user.getEmail());
         return ResponseEntity.ok(userService.toResponse(user));
+    }
+
+    /** GET /api/profile/me/summary — own profile overview (same shape as /api/users/{id}/summary). */
+    @GetMapping("/me/summary")
+    public com.braify.feature.user.dto.UserSummaryResponse mySummary(Authentication auth) {
+        return userSummaryService.forSelf(me(auth));
     }
 
     /**
