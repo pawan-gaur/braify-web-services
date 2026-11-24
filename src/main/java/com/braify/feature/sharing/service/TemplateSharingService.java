@@ -117,6 +117,24 @@ public class TemplateSharingService {
 
     // ── Revoke ────────────────────────────────────────────────────────────────
 
+    /**
+     * Finds the organisation to share with from the exact email of one of its active users.
+     * Org admins can't list other tenants, so this reveals only the one org they already know a
+     * member of — and nothing at all for unknown emails or the caller's own org.
+     */
+    public Map<String, String> findTargetOrgByMemberEmail(String email, AppUser caller) {
+        String e = email == null ? "" : email.trim();
+        if (e.isEmpty() || !e.contains("@")) throw new IllegalArgumentException("Enter the email of someone in the other organisation.");
+        for (AppUser u : userRepo.findByEmailIgnoreCase(e)) {
+            if (!u.isActive() || u.getOrganizationId() == null || u.getOrganizationId().equals(caller.getOrganizationId())) continue;
+            Organization org = orgRepo.findById(u.getOrganizationId()).orElse(null);
+            if (org == null || !org.isActive() || org.isDeleted()) continue;
+            return Map.of("id", org.getId(), "name", org.getName() != null ? org.getName() : "",
+                    "code", org.getCode() != null ? org.getCode() : "");
+        }
+        throw new RuntimeException("No organisation found for that email");   // → 404
+    }
+
     public void revokeShare(String shareId, AppUser caller) {
         SharedTemplate share = sharingRepo.findById(shareId)
                 .orElseThrow(() -> new RuntimeException("Share not found: " + shareId));

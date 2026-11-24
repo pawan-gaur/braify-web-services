@@ -67,7 +67,7 @@ public class AuthController {
     @Value("${app.cookie-secure:false}")
     private boolean cookieSecure;
 
-    @Value("${jwt.refresh-token-hours:8}")
+    @Value("${jwt.refresh-token-hours:9}")
     private int refreshTokenHours;
 
     @PostMapping("/login")
@@ -218,23 +218,10 @@ public class AuthController {
     }
 
     /**
-     * Resolves the real client IP address when the app is behind a reverse proxy (Nginx).
-     * Priority: X-Forwarded-For → X-Real-IP → getRemoteAddr()
-     *
-     * X-Forwarded-For may contain a comma-separated chain (client, proxy1, proxy2…);
-     * the first entry is always the originating client.
+     * The client IP as forwarded by nginx — see {@link com.braify.shared.ClientIp}.
      */
     private String extractClientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            // Take the first IP in the chain — that's the real client
-            return xff.split(",")[0].trim();
-        }
-        String xRealIp = request.getHeader("X-Real-IP");
-        if (xRealIp != null && !xRealIp.isBlank()) {
-            return xRealIp.trim();
-        }
-        return request.getRemoteAddr();
+        return com.braify.shared.ClientIp.of(request);
     }
 
     @PostMapping("/logout")
@@ -288,7 +275,10 @@ public class AuthController {
     public ResponseEntity<UserResponse> me(Authentication auth) {
         log.debug("GET /api/auth/me");
         UserDetailsImpl ud = (UserDetailsImpl) auth.getPrincipal();
-        return ResponseEntity.ok(userService.toResponse(ud.getAppUser()));
+        UserResponse resp = userService.toResponse(ud.getAppUser());
+        // Re-derived on every load so a page refresh can't skip the forced MFA set-up.
+        resp.setMustSetupMfa(mfaService.requirementAtLogin(ud.getAppUser()) == MfaService.MfaRequirement.MUST_SETUP);
+        return ResponseEntity.ok(resp);
     }
 
     // ── Invite / Password reset ──────────────────────────────────────────────

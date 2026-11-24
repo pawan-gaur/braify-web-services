@@ -46,6 +46,11 @@ public interface ESignDocumentRepository extends MongoRepository<ESignDocument, 
 
     List<ESignDocument> findByOrgIdOrderByCreatedAtDesc(String orgId);
 
+    /** External API listing (all of the org's documents, newest first). */
+    Page<ESignDocument> findByOrgIdOrderByCreatedAtDesc(String orgId, Pageable pageable);
+
+    Page<ESignDocument> findByOrgIdAndStatusOrderByCreatedAtDesc(String orgId, ESignDocument.Status status, Pageable pageable);
+
     List<ESignDocument> findByCreatedByAndStatusOrderByCreatedAtDesc(
             String userId, ESignDocument.Status status);
 

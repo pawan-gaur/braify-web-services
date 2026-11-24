@@ -132,9 +132,8 @@ public class ESignClientService {
      * No signing is possible with a view token. Used by CC recipients' "view document" links.
      */
     public DocumentResponse openForView(String rawViewJwt) {
-        String docId = tokenService.validateViewToken(rawViewJwt)
-                .orElseThrow(() -> new SecurityException("Invalid or expired view link"));
-        ESignDocument doc = fetchDoc(docId);
+        ESignDocument doc = docForView(rawViewJwt);
+        String docId = doc.getId();
         List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
         return DocumentResponse.from(doc, fields, false);
     }
@@ -144,12 +143,26 @@ public class ESignClientService {
      * source PDF. Served same-origin so cloud-stored PDFs render without bucket CORS.
      */
     public byte[] getViewPdfBytes(String rawViewJwt) {
-        String docId = tokenService.validateViewToken(rawViewJwt)
-                .orElseThrow(() -> new SecurityException("Invalid or expired view link"));
-        ESignDocument doc = fetchDoc(docId);
+        ESignDocument doc = docForView(rawViewJwt);
         return doc.getStatus() == ESignDocument.Status.COMPLETED
                 ? esignStorage.resolveSignedBytes(doc)
                 : esignStorage.resolveSourceBytes(doc);
+    }
+
+    /**
+     * Resolves a view link to its document. Links stop working when the document is cancelled
+     * or when its view links were revoked after the link was issued.
+     */
+    private ESignDocument docForView(String rawViewJwt) {
+        ESignTokenService.ViewToken vt = tokenService.validateViewToken(rawViewJwt)
+                .orElseThrow(() -> new SecurityException("Invalid or expired view link"));
+        ESignDocument doc = fetchDoc(vt.documentId());
+        if (doc.getStatus() == ESignDocument.Status.CANCELLED)
+            throw new SecurityException("This document was cancelled by the sender.");
+        LocalDateTime revokedAt = doc.getViewLinksRevokedAt();
+        if (revokedAt != null && (vt.issuedAt() == null || !vt.issuedAt().isAfter(revokedAt)))
+            throw new SecurityException("This view link has been revoked by the sender.");
+        return doc;
     }
 
     // ── Sign a single field ──────────────────────────────────────────────────

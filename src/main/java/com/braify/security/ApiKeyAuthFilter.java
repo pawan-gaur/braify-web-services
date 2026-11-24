@@ -45,6 +45,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
     private final OrgApiKeyService orgApiKeyService;
     private final com.braify.feature.quota.service.QuotaService quotaService;
+    private final OrgFeatureAccessService featureAccess;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -90,6 +91,13 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                             Map.of("error", "Feature not allowed for this API key"));
                     return;
                 }
+                // The org may have lost the feature after the key was created.
+                if (!featureAccess.orgHasFeature(key.getOrgId(), feature)) {
+                    orgApiKeyService.recordRejectedCall(key.getId());
+                    writeJson(response, HttpServletResponse.SC_FORBIDDEN,
+                            Map.of("error", "Feature not enabled for this organisation"));
+                    return;
+                }
             }
 
             // Build principal and set into SecurityContext
@@ -115,7 +123,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             // A usage-lookup failure must not turn into "invalid API key" — fail open and log.
             String limitMsg = null;
             try {
-                limitMsg = quotaService.apiCallLimitMessage(key.getOrgId());
+                limitMsg = quotaService.tryConsumeApiCall(key.getOrgId());   // atomic check + count
             } catch (Exception e) {
                 log.warn("API call limit check failed for org {}: {}", key.getOrgId(), e.getMessage());
             }

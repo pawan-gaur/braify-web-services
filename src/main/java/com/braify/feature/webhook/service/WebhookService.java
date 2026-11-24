@@ -41,6 +41,7 @@ import java.util.*;
  * delivery outbox, and signed delivery with exponential back-off.
  *
  * <p>Each POST carries {@code Braify-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>}
+ * (a second {@code v1=} signed with the previous secret for 24h after a rotation — accept either)
  * plus {@code Braify-Event} and {@code Braify-Delivery} headers, so receivers can verify origin and
  * de-duplicate. Endpoint URLs must be public http(s) addresses (SSRF guard, re-checked on send).
  */
@@ -61,6 +62,14 @@ public class WebhookService {
     private final PlanAccessService         planAccessService;
     private final EncryptionService         encryptionService;
     private final MongoTemplate             mongoTemplate;
+    private final com.braify.feature.notification.service.NotificationService notificationService;
+
+    /** Consecutive failed deliveries (each after all retries) before the endpoint is switched off. */
+    @org.springframework.beans.factory.annotation.Value("${app.webhooks.auto-disable-after:20}")
+    private int autoDisableAfter;
+
+    /** How long the previous secret keeps signing after a rotation. */
+    static final Duration SECRET_OVERLAP = Duration.ofHours(24);
 
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     private final SecureRandom random = new SecureRandom();
@@ -100,7 +109,11 @@ public class WebhookService {
         if (active != null) {
             if (active) planAccessService.requireWebhooks(orgId);
             ep.setActive(active);
-            if (active) ep.setConsecutiveFailures(0);
+            if (active) {
+                ep.setConsecutiveFailures(0);
+                ep.setDisabledReason(null);
+                ep.setDisabledAt(null);
+            }
         }
         ep.setUpdatedAt(LocalDateTime.now());
         return endpointRepository.save(ep);
@@ -113,6 +126,9 @@ public class WebhookService {
     public String rotateSecret(String orgId, String id) {
         WebhookEndpoint ep = require(orgId, id);
         String secret = newSecret();
+        // Keep the old secret valid for a while so receivers can switch without dropping events.
+        ep.setPreviousSecretEncrypted(ep.getSecretEncrypted());
+        ep.setPreviousSecretExpiresAt(LocalDateTime.now().plus(SECRET_OVERLAP));
         ep.setSecretEncrypted(encryptionService.encrypt(secret));
         ep.setUpdatedAt(LocalDateTime.now());
         endpointRepository.save(ep);
@@ -247,14 +263,14 @@ public class WebhookService {
         try {
             OutboundTargetGuard.assertPublicHttpUrl(ep.getUrl());
             String ts = String.valueOf(Instant.now().getEpochSecond());
-            String sig = hmacHex(encryptionService.decryptSafe(ep.getSecretEncrypted()), ts + "." + d.getPayload());
+            String signature = signatureHeader(ep, ts, d.getPayload());
             HttpRequest req = HttpRequest.newBuilder(URI.create(ep.getUrl()))
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")
                     .header("User-Agent", "Braify-Webhooks/1.0")
                     .header("Braify-Event", d.getEventType())
                     .header("Braify-Delivery", d.getId())
-                    .header("Braify-Signature", "t=" + ts + ",v1=" + sig)
+                    .header("Braify-Signature", signature)
                     .POST(HttpRequest.BodyPublishers.ofString(d.getPayload(), StandardCharsets.UTF_8))
                     .build();
             HttpResponse<Void> res = http.send(req, HttpResponse.BodyHandlers.discarding());
@@ -293,8 +309,49 @@ public class WebhookService {
 
     private void recordEndpoint(WebhookEndpoint ep, Integer code, boolean ok) {
         Update u = new Update().set("lastDeliveryAt", LocalDateTime.now()).set("lastStatusCode", code);
-        if (ok) u.set("consecutiveFailures", 0); else u.inc("consecutiveFailures", 1);
-        mongoTemplate.updateFirst(new Query(Criteria.where("_id").is(ep.getId())), u, WebhookEndpoint.class);
+        if (ok) {
+            u.set("consecutiveFailures", 0);
+            mongoTemplate.updateFirst(new Query(Criteria.where("_id").is(ep.getId())), u, WebhookEndpoint.class);
+            return;
+        }
+        u.inc("consecutiveFailures", 1);
+        WebhookEndpoint after = mongoTemplate.findAndModify(new Query(Criteria.where("_id").is(ep.getId())), u,
+                org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true), WebhookEndpoint.class);
+        if (after != null && after.isActive() && after.getConsecutiveFailures() >= autoDisableAfter) autoDisable(after);
+    }
+
+    /** Switches off an endpoint that keeps failing and tells the org admins (only the first caller wins). */
+    private void autoDisable(WebhookEndpoint ep) {
+        String reason = "Switched off automatically after " + autoDisableAfter + " failed deliveries in a row.";
+        var res = mongoTemplate.updateFirst(
+                new Query(Criteria.where("_id").is(ep.getId()).and("active").is(true)),
+                new Update().set("active", false).set("disabledReason", reason).set("disabledAt", LocalDateTime.now()),
+                WebhookEndpoint.class);
+        if (res.getModifiedCount() == 0) return;
+        log.warn("Webhook endpoint {} ({}) auto-disabled after {} consecutive failures", ep.getId(), ep.getUrl(), autoDisableAfter);
+        try {
+            Query admins = new Query(Criteria.where("organizationId").is(ep.getOrgId())
+                    .and("role").is("ORG_ADMIN").and("active").is(true));
+            admins.fields().include("_id");
+            for (var admin : mongoTemplate.find(admins, com.braify.feature.user.model.AppUser.class)) {
+                notificationService.notify(ep.getOrgId(), admin.getId(), "webhook.endpoint.disabled",
+                        "Webhook switched off: " + trim(ep.getUrl(), 80), "/settings/webhooks");
+            }
+        } catch (Exception e) {
+            log.warn("Couldn't notify admins about disabled webhook {}: {}", ep.getId(), e.getMessage());
+        }
+    }
+
+    /** {@code t=<ts>,v1=<sig>} — plus a second {@code v1=} with the previous secret during a rotation overlap. */
+    String signatureHeader(WebhookEndpoint ep, String ts, String payload) {
+        String signed = ts + "." + payload;
+        StringBuilder h = new StringBuilder("t=").append(ts)
+                .append(",v1=").append(hmacHex(encryptionService.decryptSafe(ep.getSecretEncrypted()), signed));
+        if (ep.getPreviousSecretEncrypted() != null && ep.getPreviousSecretExpiresAt() != null
+                && ep.getPreviousSecretExpiresAt().isAfter(LocalDateTime.now())) {
+            h.append(",v1=").append(hmacHex(encryptionService.decryptSafe(ep.getPreviousSecretEncrypted()), signed));
+        }
+        return h.toString();
     }
 
     // ── helpers ────────────────────────────────────────────────────────────

@@ -23,6 +23,8 @@ public class UserResponse {
     private String organizationName;
     private boolean active;
     private boolean mustChangePassword;
+    /** The org's MFA policy requires an authenticator and the user hasn't enrolled yet (/auth/me only). */
+    private boolean mustSetupMfa;
     private String profilePicture;
     private String bio;
     private LocalDateTime createdAt;

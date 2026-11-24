@@ -59,6 +59,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/track/**").permitAll()        // bulk-email open/click/unsubscribe (mail-client hits)
                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/public/**").permitAll() // public assets (org logo for emails)
                 .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/onboarding").permitAll() // public get-started form
+                .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/public/sms/inbound").permitAll() // SMS STOP/START (shared key)
                 .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/billing/webhook").permitAll() // Stripe (signature-verified)
                 // OpenAPI / Swagger UI — allow unauthenticated access so the frontend doc page can load the spec
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()

@@ -332,7 +332,8 @@ public class OrgApiKeyService {
     // ── Track usage ───────────────────────────────────────────────────────────
 
     /**
-     * Asynchronously records a usage log entry and increments the quota counter.
+     * Asynchronously records a usage log entry (the monthly quota counter is consumed atomically
+     * in {@code ApiKeyAuthFilter} via {@code QuotaService.tryConsumeApiCall}).
      * Runs in a separate thread to avoid blocking the response.
      */
     @Async
@@ -356,8 +357,7 @@ public class OrgApiKeyService {
                     .calledAt(LocalDateTime.now())
                     .build();
 
-            usageLogRepo.save(log);
-            quotaService.incrementApiCall(orgId);
+            usageLogRepo.save(log);   // the quota counter was already consumed by ApiKeyAuthFilter
         } catch (Exception e) {
             log.warn("Failed to track API key usage for apiKeyId={}: {}", apiKeyId, e.getMessage());
         }

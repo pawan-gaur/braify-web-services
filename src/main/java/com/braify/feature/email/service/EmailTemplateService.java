@@ -35,6 +35,7 @@ public class EmailTemplateService {
     private final EmailDispatcher              emailDispatcher;
     private final com.braify.feature.emaillog.service.EmailLogService emailLogService;
     private final CssInliner                   cssInliner;
+    private final com.braify.feature.sharing.service.SharedTemplateAccess sharedAccess;
     private final com.braify.feature.placeholder.service.GlobalPlaceholderService globalPlaceholderService;
 
     private static final AuditLog.ResourceType RESOURCE = AuditLog.ResourceType.EMAIL_TEMPLATE;
@@ -62,7 +63,25 @@ public class EmailTemplateService {
         return emailTemplateRepository.findSummariesByType(com.braify.shared.TemplateType.INTERNAL);
     }
 
+    /**
+     * Throws if the template is deleted, not found, or inaccessible. A template shared with the
+     * user's org (VIEW / USE) is readable too — mutations still require ownership.
+     */
     public EmailTemplate findById(String id, AppUser currentUser) {
+        try {
+            return findOwned(id, currentUser);
+        } catch (RuntimeException notOwned) {
+            if (currentUser.getOrganizationId() != null
+                    && sharedAccess.grant(id, com.braify.feature.sharing.model.SharedTemplate.TemplateType.EMAIL_TEMPLATE,
+                            currentUser.getOrganizationId()).isPresent()) {
+                return emailTemplateRepository.findByIdAndDeletedFalse(id).orElseThrow(() -> notOwned);
+            }
+            throw notOwned;
+        }
+    }
+
+    /** Like {@link #findById} but only for the owning org (or a Platform Admin) — no shares. */
+    public EmailTemplate findOwned(String id, AppUser currentUser) {
         log.debug("findById email template id='{}' user='{}'", id, currentUser.getEmail());
         if (currentUser.getRole() == AppUser.Role.PLATFORM_ADMIN) {
             return emailTemplateRepository.findByIdAndDeletedFalse(id)
@@ -280,6 +299,10 @@ public class EmailTemplateService {
         }
 
         EmailTemplate template = findById(id, caller);
+        sharedAccess.requireUse(template.getId(), com.braify.feature.sharing.model.SharedTemplate.TemplateType.EMAIL_TEMPLATE,
+                template.getOrganizationId(), caller);
+        // A shared template is sent by (and logged / branded for) the caller's org.
+        final String sendingOrgId = com.braify.feature.sharing.service.SharedTemplateAccess.chargeOrg(caller, template.getOrganizationId());
 
         // Resolve subject: caller override → template subject → generic fallback
         String subject = (req.getSubject() != null && !req.getSubject().isBlank())
@@ -294,14 +317,14 @@ public class EmailTemplateService {
                 ? new LinkedHashMap<>(req.getPlaceholders())
                 : null;
         Map<String, Object> placeholders =
-                globalPlaceholderService.mergeForOrg(template.getOrganizationId(), overrides);
+                globalPlaceholderService.mergeForOrg(sendingOrgId, overrides);
 
         final String finalSubject = subject;
         final String finalHtml = cssInliner.inline(template.getHtmlContent(), template.getCssContent());
         EmailSendResult resendResponse =
                 emailLogService.recorded(
                         com.braify.feature.emaillog.model.EmailLog.builder()
-                                .orgId(template.getOrganizationId())
+                                .orgId(sendingOrgId)
                                 .category(com.braify.feature.emaillog.model.EmailLog.Category.TEMPLATE_SEND)
                                 .recipient(req.getTo())
                                 .subject(finalSubject)
@@ -311,7 +334,7 @@ public class EmailTemplateService {
                                 .createdBy(caller.getId())
                                 .build(),
                         () -> emailDispatcher.sendHtmlEmail(
-                                template.getOrganizationId(), req.getTo(), finalSubject, finalHtml, placeholders));
+                                sendingOrgId, req.getTo(), finalSubject, finalHtml, placeholders));
 
         // Audit the send event
         auditLogService.log(
@@ -321,7 +344,7 @@ public class EmailTemplateService {
                 RESOURCE,
                 template.getCurrentVersion(),
                 Map.of("to", req.getTo(), "subject", subject),
-                caller.getEmail(), template.getOrganizationId());
+                caller.getEmail(), sendingOrgId);
 
         log.info("Email sent via template '{}' to='{}' subject='{}'", id, req.getTo(), subject);
         return SendEmailResponse.builder()

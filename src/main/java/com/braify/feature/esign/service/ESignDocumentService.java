@@ -1311,6 +1311,20 @@ public class ESignDocumentService {
         return esignStorage.resolveSourceBytes(doc);
     }
 
+    // ── Revoke view-only links ──────────────────────────────────────────────
+
+    /**
+     * Invalidates every view-only (CC) link issued so far. Signing links are untouched;
+     * recipients can still open the document from their signer inbox (which mints a fresh link).
+     */
+    public DocumentResponse revokeViewLinks(String docId, UserDetailsImpl principal) {
+        ESignDocument doc = getAccessibleDoc(docId, principal);
+        doc.setViewLinksRevokedAt(LocalDateTime.now());
+        docRepo.save(doc);
+        log.info("View links revoked for e-sign document '{}' by '{}'", docId, principal.getUsername());
+        return getDocument(docId, principal);
+    }
+
     // ── Cancel ──────────────────────────────────────────────────────────────
 
     public DocumentResponse cancelDocument(String docId, UserDetailsImpl principal,
@@ -1322,6 +1336,7 @@ public class ESignDocumentService {
             throw new IllegalStateException("This document can't be cancelled (status: " + doc.getStatus() + ").");
         }
         doc.setStatus(ESignDocument.Status.CANCELLED);
+        doc.setViewLinksRevokedAt(LocalDateTime.now());
         docRepo.save(doc);
         esignEvents.cancelled(doc);
         // Kill outstanding signing links so the cancelled document can no longer be signed.

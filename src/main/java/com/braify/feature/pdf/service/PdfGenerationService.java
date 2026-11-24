@@ -195,8 +195,13 @@ public class PdfGenerationService {
      * @param branding optional org branding (logo, colour, footer); null = no branding
      */
     public byte[] generate(Template template, Map<String, Object> data, OrgBranding branding) throws Exception {
+        return generate(template, data, branding, template.getOrganizationId());
+    }
+
+    /** As {@link #generate(Template, Map, OrgBranding)}, charging {@code chargeOrgId}'s quota (shared templates). */
+    public byte[] generate(Template template, Map<String, Object> data, OrgBranding branding, String chargeOrgId) throws Exception {
         // Enforce monthly document quota
-        quotaService.checkAndIncrementDocs(template.getOrganizationId());
+        quotaService.checkAndIncrementDocs(chargeOrgId);
         return render(template, data, branding);
     }
 

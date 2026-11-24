@@ -45,7 +45,9 @@ public class SmsConfigMapper {
 
         return OrgSmsConfig.builder()
                 .provider(provider)
-                .fromNumber(trimOrNull(req.getFromNumber()))
+                // Blank keeps the saved number (the form may send an empty field on edit).
+                .fromNumber(!isBlank(req.getFromNumber()) ? req.getFromNumber().trim()
+                        : existing != null ? existing.getFromNumber() : null)
                 .accountSid(trimOrNull(req.getAccountSid()))
                 .authToken(encAuthToken)
                 .apiKey(trimOrNull(req.getApiKey()))

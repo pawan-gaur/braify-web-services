@@ -19,6 +19,9 @@ public class QuotaConfigResponse {
     private int  maxDocsPerMonth;
     private long maxStorageMb;
     private int  maxApiCallsPerMonth;
+    private int  maxSmsPerMonth;
+    /** True when a Platform Admin set custom limits (kept across automatic plan changes). */
+    private boolean overridden;
 
     // ── Current month usage ───────────────────────────────────────────────────
     private long currentUsers;
@@ -27,6 +30,7 @@ public class QuotaConfigResponse {
     private long currentStorageMb;
     private long currentApiCallsThisMonth;
     private long currentEmailsThisMonth;
+    private long currentSmsThisMonth;
 
     // ── Percentages (0–100, -1 when unlimited) ────────────────────────────────
     private int usersPercent;

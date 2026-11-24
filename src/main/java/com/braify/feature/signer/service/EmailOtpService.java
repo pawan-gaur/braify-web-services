@@ -68,8 +68,15 @@ public class EmailOtpService implements InternalTemplateProvider {
     private int maxPerHour;
 
     /** Wrong guesses allowed per email per rolling 24h (across all codes) before a lockout. */
-    @Value("${app.otp.max-failures-per-day:10}")
+    @Value("${app.otp.max-failures-per-day:30}")
     private int maxFailuresPerDay;
+
+    /**
+     * Wrong guesses allowed per client IP per rolling 24h (across all emails). Lower than the
+     * per-email limit, so a single IP can't lock someone else's code sign-in.
+     */
+    @Value("${app.otp.max-failures-per-ip-per-day:20}")
+    private int maxFailuresPerIp;
 
     @Value("${app.otp.lockout-hours:24}")
     private int lockoutHours;
@@ -96,10 +103,11 @@ public class EmailOtpService implements InternalTemplateProvider {
      * email is being throttled.
      *
      * @param email         normalized email
+     * @param purpose       what the code is for — {@link #verify} must be called with the same purpose
      * @param recipientName greeting name (null → "there")
      * @param userAgent     requesting browser, shown as "Chrome on macOS" in the email
      */
-    public void issue(String email, String recipientName, String userAgent, String ip) {
+    public void issue(String email, EmailOtp.Purpose purpose, String recipientName, String userAgent, String ip) {
         LocalDateTime now = LocalDateTime.now();
 
         if (isLocked(email, now)) {
@@ -117,11 +125,10 @@ public class EmailOtpService implements InternalTemplateProvider {
             return;
         }
 
-        // Only the newest code is ever valid.
-        otpRepository.findByEmailAndConsumedFalse(email).forEach(o -> {
-            o.setConsumed(true);
-            otpRepository.save(o);
-        });
+        // Only the newest code per purpose is valid.
+        mongoTemplate.updateMulti(new Query(Criteria.where("email").is(email).and("consumed").is(false)
+                        .orOperator(Criteria.where("purpose").is(purpose), Criteria.where("purpose").exists(false))),
+                new Update().set("consumed", true), EmailOtp.class);
 
         String code = generateCode();
         otpRepository.save(EmailOtp.builder()
@@ -129,6 +136,7 @@ public class EmailOtpService implements InternalTemplateProvider {
                 .codeHash(passwordEncoder.encode(code))
                 .expiresAt(now.plusMinutes(ttlMinutes))
                 .requestIp(ip)
+                .purpose(purpose)
                 .build());
 
         sendCodeEmail(email, code, recipientName, userAgent, now);
@@ -146,15 +154,17 @@ public class EmailOtpService implements InternalTemplateProvider {
      *
      * @throws IllegalArgumentException when the code is wrong, expired, exhausted or already used
      */
-    public void verify(String email, String code) {
+    public void verify(String email, EmailOtp.Purpose purpose, String code, String ip) {
         String cleaned = code == null ? "" : code.replaceAll("\\s", "");
         LocalDateTime now = LocalDateTime.now();
+        String ipKey = com.braify.shared.ClientIp.isPublic(ip) ? IP_KEY_PREFIX + ip : null;
 
-        if (isLocked(email, now)) throw new IllegalArgumentException(LOCKED);
+        if (isLocked(email, now) || (ipKey != null && isLocked(ipKey, now))) throw new IllegalArgumentException(LOCKED);
 
         // Claim one attempt on the newest live code (atomic: attempts < max, unexpired, unused).
         EmailOtp otp = mongoTemplate.findAndModify(
                 new Query(Criteria.where("email").is(email)
+                        .and("purpose").is(purpose)
                         .and("consumed").is(false)
                         .and("attempts").lt(maxAttempts)
                         .and("expiresAt").gt(now))
@@ -166,7 +176,8 @@ public class EmailOtpService implements InternalTemplateProvider {
 
         if (!passwordEncoder.matches(cleaned, otp.getCodeHash())) {
             log.warn("OTP verification failed for '{}' (attempt {}/{})", email, otp.getAttempts(), maxAttempts);
-            if (recordFailedGuess(email, now)) throw new IllegalArgumentException(LOCKED);
+            boolean ipLocked = ipKey != null && recordFailedGuess(ipKey, now, maxFailuresPerIp, false);
+            if (recordFailedGuess(email, now, maxFailuresPerDay, true) || ipLocked) throw new IllegalArgumentException(LOCKED);
             throw new IllegalArgumentException(INVALID);
         }
 
@@ -183,6 +194,9 @@ public class EmailOtpService implements InternalTemplateProvider {
     }
 
     /* ── Per-email throttling (email_otp_throttles) ───────────────────────── */
+
+    /** Throttle rows for client IPs share the collection; emails can't start with this. */
+    private static final String IP_KEY_PREFIX = "ip:";
 
     private static final String LOCKED =
             "Too many incorrect codes. For your security, sign-in by code is paused — try again later or use your password.";
@@ -213,12 +227,13 @@ public class EmailOtpService implements InternalTemplateProvider {
     }
 
     /**
-     * Counts a wrong guess against the email (across all its codes) in a rolling 24h window;
-     * at {@code max-failures-per-day} code sign-in is locked for {@code lockout-hours}.
+     * Counts a wrong guess against {@code key} (an email, or {@code ip:<addr>}) in a rolling 24h
+     * window; at {@code limit} that key is locked for {@code lockout-hours}.
      *
+     * @param killCodes also invalidate the email's live codes when locking (email keys only)
      * @return true when this guess triggered the lock
      */
-    private boolean recordFailedGuess(String email, LocalDateTime now) {
+    private boolean recordFailedGuess(String email, LocalDateTime now, int limit, boolean killCodes) {
         // Start a fresh window if the current one is older than 24h (or doesn't exist).
         mongoTemplate.updateFirst(new Query(new Criteria().andOperator(
                         Criteria.where("_id").is(email),
@@ -229,14 +244,16 @@ public class EmailOtpService implements InternalTemplateProvider {
         OtpThrottle t = mongoTemplate.findAndModify(new Query(Criteria.where("_id").is(email)),
                 new Update().inc("failedGuesses", 1),
                 FindAndModifyOptions.options().upsert(true).returnNew(true), OtpThrottle.class);
-        if (t != null && t.getFailedGuesses() >= maxFailuresPerDay) {
+        if (t != null && t.getFailedGuesses() >= limit) {
             mongoTemplate.updateFirst(new Query(Criteria.where("_id").is(email)),
                     new Update().set("lockedUntil", now.plusHours(lockoutHours)).set("failedGuesses", 0)
                             .unset("failWindowStart"), OtpThrottle.class);
             // Kill any live code too.
-            mongoTemplate.updateMulti(new Query(Criteria.where("email").is(email).and("consumed").is(false)),
-                    new Update().set("consumed", true), EmailOtp.class);
-            log.warn("Code sign-in locked for '{}' after {} wrong guesses", email, maxFailuresPerDay);
+            if (killCodes) {
+                mongoTemplate.updateMulti(new Query(Criteria.where("email").is(email).and("consumed").is(false)),
+                        new Update().set("consumed", true), EmailOtp.class);
+            }
+            log.warn("Code sign-in locked for '{}' after {} wrong guesses", email, limit);
             return true;
         }
         return false;

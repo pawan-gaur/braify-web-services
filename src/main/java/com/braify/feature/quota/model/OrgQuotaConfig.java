@@ -50,6 +50,18 @@ public class OrgQuotaConfig {
     private int maxApiCallsPerMonth = SubscriptionPlan.FREE.defaultMaxApiCallsPerMonth;
 
     /** Id of the user who created this config (audited automatically on insert). */
+    /**
+     * True once a Platform Admin set custom limits. Automatic plan changes (Stripe, trial) then
+     * only RAISE limits to the new plan's defaults and never lower the custom values.
+     */
+    private boolean overridden;
+
+    /**
+     * Max SMS per month (-1 = unlimited). Null on configs written before SMS limits existed —
+     * {@code QuotaService.smsLimit} then uses the Professional default.
+     */
+    private Integer maxSmsPerMonth;
+
     @CreatedBy
     private String createdBy;
 

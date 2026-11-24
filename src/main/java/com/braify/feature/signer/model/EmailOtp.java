@@ -46,6 +46,11 @@ public class EmailOtp {
 
     private String requestIp;
 
+    /** What the code is for; a code only verifies for the purpose it was issued for. */
+    private Purpose purpose;
+
+    public enum Purpose { LOGIN, SIGNUP, SIGNER_VERIFY }
+
     @CreatedDate
     private LocalDateTime createdAt;
 }

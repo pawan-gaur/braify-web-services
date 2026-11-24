@@ -2,6 +2,8 @@ package com.braify.feature.user.controller;
 
 import com.braify.feature.user.dto.UserRequest;
 import com.braify.feature.user.dto.UserResponse;
+import com.braify.feature.user.dto.UserSummaryResponse;
+import com.braify.feature.user.service.UserSummaryService;
 import com.braify.feature.user.model.AppUser;
 import com.braify.security.UserDetailsImpl;
 import com.braify.feature.user.service.UserService;
@@ -22,6 +24,7 @@ import java.util.List;
 public class UserController {
 
     private final UserService userService;
+    private final UserSummaryService userSummaryService;
 
     private AppUser currentUser(Authentication auth) {
         return ((UserDetailsImpl) auth.getPrincipal()).getAppUser();
@@ -48,6 +51,15 @@ public class UserController {
     public ResponseEntity<UserResponse> getById(@PathVariable String id, Authentication auth) {
         log.debug("GET /api/users/{} caller='{}'", id, currentUser(auth).getEmail());
         return ResponseEntity.ok(userService.findById(id, currentUser(auth)));
+    }
+
+    @GetMapping("/{id}/summary")
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN','ORG_ADMIN','ADMIN')")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Profile overview of a user",
+            description = "Security facts, created templates / e-sign documents and recent activity. "
+                        + "Sections the caller may not see elsewhere are null.")
+    public UserSummaryResponse summary(@PathVariable String id, Authentication auth) {
+        return userSummaryService.forUser(id, currentUser(auth));
     }
 
     @PostMapping

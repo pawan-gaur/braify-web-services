@@ -81,7 +81,10 @@ public class StorageConfigResolver {
                 .findById(com.braify.feature.platform.model.PlatformProviderDefaults.SINGLETON_ID)
                 .map(com.braify.feature.platform.model.PlatformProviderDefaults::getCloud)
                 .orElse(null);
-        return c != null && c.getCloud() != null && !blank(c.getBucket()) && !blank(c.getAccessKey()) ? c : null;
+        if (c == null || c.getCloud() == null || blank(c.getBucket())) return null;
+        // GCP authenticates with the service-account JSON (stored in secretKey); AWS / Azure need an access key.
+        boolean credentials = c.getCloud() == OrgCloudConfig.CloudProvider.GCP ? !blank(c.getSecretKey()) : !blank(c.getAccessKey());
+        return credentials ? c : null;
     }
 
     /** The platform config used for new objects: admin default first, else the env bucket. */

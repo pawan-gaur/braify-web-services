@@ -38,6 +38,7 @@ public class AuthCacheEvictionListener implements ApplicationListener<MongoMappi
     private final AuthCache authCache;
     /** Resolved lazily so this listener never drags the service graph into early (startup) event publishing. */
     private final ObjectProvider<OrgApiKeyService> orgApiKeyServiceProvider;
+    private final ObjectProvider<com.braify.security.OrgFeatureAccessService> featureAccessProvider;
 
     @Override
     public void onApplicationEvent(MongoMappingEvent<?> event) {
@@ -72,6 +73,8 @@ public class AuthCacheEvictionListener implements ApplicationListener<MongoMappi
         } else if (source instanceof Organization o) {
             OrgApiKeyService keys = orgApiKeyServiceProvider.getIfAvailable();
             if (keys != null) keys.evictOrg(o.getId());
+            var features = featureAccessProvider.getIfAvailable();
+            if (features != null) features.evict(o.getId());
         }
     }
 
@@ -86,6 +89,8 @@ public class AuthCacheEvictionListener implements ApplicationListener<MongoMappi
         } else if (OrgApiKey.class.isAssignableFrom(type) || Organization.class.isAssignableFrom(type)) {
             OrgApiKeyService keys = orgApiKeyServiceProvider.getIfAvailable();
             if (keys != null) keys.evictAllCaches();
+            var features = featureAccessProvider.getIfAvailable();
+            if (features != null) features.evictAll();
         }
     }
 }

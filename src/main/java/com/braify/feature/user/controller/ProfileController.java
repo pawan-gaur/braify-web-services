@@ -33,6 +33,7 @@ public class ProfileController {
     private final PasswordEncoder passwordEncoder;
     private final AuditLogService auditLogService;
     private final UserService userService;
+    private final com.braify.feature.user.service.UserSummaryService userSummaryService;
     private final StorageService storageService;
     private final com.braify.feature.auth.service.PasswordPolicyService passwordPolicyService;
     private final com.braify.feature.platform.service.PlatformSettingsService platformSettingsService;
@@ -79,7 +80,11 @@ public class ProfileController {
         return ResponseEntity.ok(userService.toResponse(user));
     }
 
-    /** PUT /api/profile/me/password — change own password (requires current password) */
+    /**
+     * PUT /api/profile/me/password — change own password. Requires the current password, except in
+     * a session that proved the mailbox with an email code (that is as strong as a reset link), so
+     * an invited user who signed in by code can set their first password.
+     */
     @PutMapping("/me/password")
     public ResponseEntity<Map<String, String>> changePassword(@RequestBody Map<String, String> body,
                                                               Authentication auth,
@@ -88,17 +93,23 @@ public class ProfileController {
         String currentPassword = body.get("currentPassword");
         String newPassword     = body.get("newPassword");
 
-        if (currentPassword == null || newPassword == null) {
-            log.warn("Password change rejected for '{}': missing currentPassword or newPassword", me(auth).getEmail());
-            throw new RuntimeException("currentPassword and newPassword are required");
+        if (newPassword == null || newPassword.isBlank()) {
+            throw new IllegalArgumentException("newPassword is required");
         }
 
         AppUser user = userRepository.findById(me(auth).getId())
                 .orElseThrow(() -> new RuntimeException("User not found"));
 
-        if (!passwordEncoder.matches(currentPassword, user.getPassword())) {
+        Object sessionJti = http.getAttribute(com.braify.config.RequestLoggingFilter.SESSION_ID_ATTR);
+        boolean mailboxProven = sessionJti instanceof String sj && sessionRepository.findByJtiAndActiveTrue(sj)
+                .map(com.braify.feature.session.model.UserSession::isEmailVerified).orElse(false);
+        if (currentPassword == null || currentPassword.isEmpty()) {
+            if (!mailboxProven) {
+                throw new IllegalArgumentException("Enter your current password.");
+            }
+        } else if (user.getPassword() == null || !passwordEncoder.matches(currentPassword, user.getPassword())) {
             log.warn("Password change rejected for '{}': current password mismatch", user.getEmail());
-            throw new RuntimeException("Current password is incorrect");
+            throw new IllegalArgumentException("Current password is incorrect");
         }
 
         // Enforce platform password policy (length / complexity / re-use) + history.
@@ -165,6 +176,12 @@ public class ProfileController {
 
         log.info("Avatar {} for user '{}'", fileId.isEmpty() ? "removed" : "updated", user.getEmail());
         return ResponseEntity.ok(userService.toResponse(user));
+    }
+
+    /** GET /api/profile/me/summary — own profile overview (same shape as /api/users/{id}/summary). */
+    @GetMapping("/me/summary")
+    public com.braify.feature.user.dto.UserSummaryResponse mySummary(Authentication auth) {
+        return userSummaryService.forSelf(me(auth));
     }
 
     /**

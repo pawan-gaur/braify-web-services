@@ -95,7 +95,7 @@ public class BillingService {
         org.setPlanAssignedBy("trial");
         org.setPlanExpiresAt(ends);
         orgRepository.save(org);
-        quotaService.resetToDefaults(org.getId(), SubscriptionPlan.PROFESSIONAL);
+        quotaService.applyPlanDefaults(org.getId(), SubscriptionPlan.PROFESSIONAL);
         log.info("Started {}-day Pro trial for org {}", trialDays, org.getId());
     }
 
@@ -257,7 +257,10 @@ public class BillingService {
         return n;
     }
 
-    /** Ends expired trials and lapsed Stripe subscriptions (safety net behind webhooks). */
+    /**
+     * Ends expired trials, lapsed Stripe subscriptions (safety net behind webhooks) and manual
+     * (Platform-Admin-assigned) plans whose {@code planExpiresAt} has passed.
+     */
     public int downgradeExpired() {
         LocalDateTime now = LocalDateTime.now();
         int n = 0;
@@ -265,21 +268,45 @@ public class BillingService {
                 Criteria.where("billing.managedBy").is("TRIAL").and("billing.trialEndsAt").lt(now),
                 Criteria.where("billing.managedBy").is("STRIPE").and("billing.status").is("CANCELED")
                         .and("subscriptionPlan").ne(SubscriptionPlan.FREE)
-                        .and("billing.currentPeriodEnd").lt(now)));
+                        .and("billing.currentPeriodEnd").lt(now),
+                // Manual plans (or orgs from before billing) with an end date set by a Platform Admin
+                new Criteria().andOperator(
+                        new Criteria().orOperator(Criteria.where("billing.managedBy").is("MANUAL"),
+                                                  Criteria.where("billing").exists(false),
+                                                  Criteria.where("billing").is(null)),
+                        Criteria.where("planExpiresAt").lt(now),
+                        Criteria.where("subscriptionPlan").ne(SubscriptionPlan.FREE))));
         for (Organization org : mongoTemplate.find(q, Organization.class)) {
             OrgBilling b = org.getBilling();
-            if (b.getManagedBy() == OrgBilling.ManagedBy.TRIAL) {
-                b.setStatus("TRIAL_ENDED");
-                b.setManagedBy(OrgBilling.ManagedBy.MANUAL);   // back to normal Free; no further automation
+            boolean manualExpiry = b == null || b.getManagedBy() == OrgBilling.ManagedBy.MANUAL;
+            if (b != null) {
+                if (b.getManagedBy() == OrgBilling.ManagedBy.TRIAL) {
+                    b.setStatus("TRIAL_ENDED");
+                    b.setManagedBy(OrgBilling.ManagedBy.MANUAL);   // back to normal Free; no further automation
+                } else if (manualExpiry) {
+                    b.setStatus("PLAN_EXPIRED");
+                }
+                b.setUpdatedAt(now);
             }
-            b.setUpdatedAt(now);
+            SubscriptionPlan previous = org.getSubscriptionPlan();
             org.setPlanExpiresAt(null);
-            changePlan(org, SubscriptionPlan.FREE, "billing-lifecycle");
+            changePlan(org, SubscriptionPlan.FREE, manualExpiry ? "plan-expiry" : "billing-lifecycle");
             orgRepository.save(org);
+            if (manualExpiry) notifyPlanExpired(org, previous);
             n++;
-            log.info("Billing: org {} moved to Free ({})", org.getId(), b.getStatus());
+            log.info("Billing: org {} moved to Free ({})", org.getId(), manualExpiry ? "manual plan expired" : b.getStatus());
         }
         return n;
+    }
+
+    private void notifyPlanExpired(Organization org, SubscriptionPlan previous) {
+        try {
+            String title = "Your " + (previous != null ? previous.label : "paid") + " plan has ended — your organisation is now on Free";
+            userRepository.findByOrganizationIdAndActiveTrueAndRoleIn(org.getId(), List.of(AppUser.Role.ORG_ADMIN))
+                    .forEach(u -> notificationService.notify(org.getId(), u.getId(), "billing.plan.expired", title, "/settings/billing"));
+        } catch (Exception e) {
+            log.warn("Couldn't notify admins of org {} about plan expiry: {}", org.getId(), e.getMessage());
+        }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -290,7 +317,7 @@ public class BillingService {
         org.setSubscriptionPlan(plan);
         org.setPlanAssignedAt(LocalDateTime.now());
         org.setPlanAssignedBy(by);
-        quotaService.resetToDefaults(org.getId(), plan);
+        quotaService.applyPlanDefaults(org.getId(), plan);
         auditLogService.log(org.getId(), org.getName(), AuditLog.Action.UPDATED, AuditLog.ResourceType.ORGANIZATION,
                 0, Map.of("plan", (previous != null ? previous.name() : "none") + " → " + plan.name(), "source", by),
                 by, org.getId());

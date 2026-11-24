@@ -36,10 +36,18 @@ public class WebhookEndpoint {
     /** Signing secret, encrypted at rest; shown to the user once (create / rotate). */
     private String secretEncrypted;
 
+    /** After a rotation the old secret keeps signing (as a second v1=) until this instant. */
+    private String previousSecretEncrypted;
+    private LocalDateTime previousSecretExpiresAt;
+
     @Builder.Default
     private boolean active = true;
 
     private int consecutiveFailures;
+
+    /** Set when the system switched the endpoint off (e.g. too many failures); cleared on re-enable. */
+    private String disabledReason;
+    private LocalDateTime disabledAt;
     private LocalDateTime lastDeliveryAt;
     private Integer lastStatusCode;
 

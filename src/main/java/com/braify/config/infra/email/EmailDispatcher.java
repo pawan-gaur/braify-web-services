@@ -77,11 +77,6 @@ public class EmailDispatcher {
         return sendTemplatedEmail(orgId, email, templateName, DEFAULT_SUBJECT, placeholders, attachments);
     }
 
-    public EmailSendResult sendCareEmail(String orgId, String email, String templateName,
-                                         Map<String, Object> placeholders) {
-        return sendTemplatedEmail(orgId, email, templateName, DEFAULT_SUBJECT, placeholders, Collections.emptyList());
-    }
-
     // ── Inline HTML sends ──────────────────────────────────────────────────────
 
     public EmailSendResult sendHtmlEmail(String orgId, String email, String subject,
@@ -188,7 +183,8 @@ public class EmailDispatcher {
      * Transactional email (e.g. a sign-in code): HTML plus a plain-text part, a unique
      * {@code X-Entity-Ref-ID} so Gmail never threads successive codes, no CC / attachments /
      * tracking. Sent via the platform provider ({@code orgId == null}); the optional
-     * {@code resend.transactional-from-email} overrides the from address (display name kept).
+     * {@code resend.transactional-from-email} overrides the from address (display name kept) when the
+     * platform provider is Resend.
      */
     public EmailSendResult sendTransactionalEmail(String email, String subject, String html, String text,
                                                   Map<String, Object> placeholders, String senderDisplayName) {
@@ -198,7 +194,9 @@ public class EmailDispatcher {
 
         ResolvedEmailConfig cfg = configResolver.resolve(null);
         String fromAddress = cfg.fromEmail();
-        if (!isBlank(transactionalFromEmail)) {
+        // resend.transactional-from-email is a Resend sender address — other providers keep their own.
+        if (!isBlank(transactionalFromEmail)
+                && cfg.provider() == com.braify.feature.emailconfig.model.OrgEmailConfig.EmailProvider.RESEND) {
             String t = transactionalFromEmail.trim();
             fromAddress = t.contains("<") && t.contains(">") ? t.substring(t.indexOf('<') + 1, t.lastIndexOf('>')).trim() : t;
         }

@@ -22,7 +22,7 @@ public class SessionCleanupScheduler {
 
     private final UserSessionRepository sessionRepository;
 
-    @Value("${jwt.expiration-hours:24}")
+    @Value("${jwt.session-retention-hours:24}")
     private int expirationHours;
 
     /** Runs once every 6 hours. */

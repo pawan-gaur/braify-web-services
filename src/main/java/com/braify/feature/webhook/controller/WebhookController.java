@@ -109,6 +109,10 @@ public class WebhookController {
         m.put("events", e.getEvents());
         m.put("active", e.isActive());
         m.put("consecutiveFailures", e.getConsecutiveFailures());
+        m.put("disabledReason", e.getDisabledReason());
+        m.put("disabledAt", e.getDisabledAt());
+        m.put("previousSecretExpiresAt", e.getPreviousSecretExpiresAt() != null
+                && e.getPreviousSecretExpiresAt().isAfter(java.time.LocalDateTime.now()) ? e.getPreviousSecretExpiresAt() : null);
         m.put("lastDeliveryAt", e.getLastDeliveryAt());
         m.put("lastStatusCode", e.getLastStatusCode());
         m.put("createdAt", e.getCreatedAt());
