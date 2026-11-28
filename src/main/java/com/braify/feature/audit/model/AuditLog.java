@@ -4,7 +4,6 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.CompoundIndexes;
@@ -173,8 +172,12 @@ public class AuditLog {
     /** Changed fields: fieldName → { from, to }.  Populated on UPDATED only. */
     private Map<String, Object> changes;
 
+    /**
+     * Set by AuditLogService before hashing — deliberately NOT {@code @CreatedDate}: Mongo auditing
+     * would overwrite it with a later {@code now()} on save, after the hash was computed, and the
+     * entry could never be verified.
+     */
     @Indexed
-    @CreatedDate
     private LocalDateTime timestamp;
 
     // ── Compliance fields ─────────────────────────────────────────────────────
@@ -217,10 +220,10 @@ public class AuditLog {
     private String previousHash;
 
     /**
-     * Hashing scheme version. v3 = full-record + chained hash over a millisecond timestamp
-     * (current). Older entries — null/0 (partial hash, no chain) and v2 (hashed a microsecond
-     * timestamp that Mongo can't store, so not re-verifiable) — are reported as "unverified"
-     * rather than "tampered" during verification.
+     * Hashing scheme version. v4 = full-record + chained hash over the stored (millisecond)
+     * timestamp (current). Older entries — null/0 (partial hash, no chain), v2 and v3 (the stored
+     * timestamp differed from the hashed one) — are reported as "unverified" rather than
+     * "tampered" during verification.
      */
     @Builder.Default
     private int hashVersion = 0;
