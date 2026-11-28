@@ -28,4 +28,9 @@ public final class InternalTemplateCodes {
 
     // Support (Platform Admins only)
     public static final String SUPPORT_TICKET_ALERT     = "SUPPORT_TICKET_ALERT";
+
+    // Invoicing
+    public static final String INVOICE_ISSUED           = "INVOICE_ISSUED";
+    public static final String INVOICE_REMINDER         = "INVOICE_REMINDER";
+    public static final String CREDIT_NOTE_ISSUED       = "CREDIT_NOTE_ISSUED";
 }
