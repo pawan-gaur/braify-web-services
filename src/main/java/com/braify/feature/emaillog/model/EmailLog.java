@@ -45,6 +45,7 @@ public class EmailLog {
         TEMPLATE_SEND,
         ONBOARDING,
         API_EMAIL,
+        INVOICE,
         OTHER
     }
     private Category category;
@@ -71,7 +72,7 @@ public class EmailLog {
     private String errorMessage;
 
     /** Loose link back to the entity that triggered this email (e.g. E_SIGN_DOCUMENT + documentId). */
-    public enum RelatedType { E_SIGN_DOCUMENT, USER, ONBOARDING_REQUEST, BULK_EMAIL_JOB, EMAIL_TEMPLATE, API_KEY }
+    public enum RelatedType { E_SIGN_DOCUMENT, USER, ONBOARDING_REQUEST, BULK_EMAIL_JOB, EMAIL_TEMPLATE, API_KEY, INVOICE }
     private RelatedType relatedType;
     private String      relatedId;
 
