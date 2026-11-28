@@ -31,6 +31,8 @@ public class BulkEmailJobResponse {
     private BulkEmailJob.JobStatus status;
     private int totalCount;
     private int sentCount;
+    /** CC copies delivered (detail view only; each recipient's email may go to several CC addresses). */
+    private Long ccSentCount;
     private int failedCount;
     private int pendingCount;
     // Engagement (denormalised counters; analytics endpoint recomputes distinct counts exactly)

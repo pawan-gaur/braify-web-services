@@ -34,6 +34,7 @@ public class OrgEmailConfigService {
     private final AuditLogService        auditLogService;
     private final EmailConfigMapper      mapper;
     private final EmailDispatcher        emailDispatcher;
+    private final com.braify.feature.emaillog.service.EmailLogService emailLogService;
 
     // ── Read ─────────────────────────────────────────────────────────────────
 
@@ -80,9 +81,18 @@ public class OrgEmailConfigService {
             return result(false, "A test recipient email address is required.");
         }
         try {
-            var res = emailDispatcher.sendHtmlEmail(
-                    orgId, recipient, "Braify — email configuration test",
-                    probeHtml(), null);
+            // Logged like every other email so it shows in Email Activity and the sent counts.
+            var res = emailLogService.recorded(
+                    com.braify.feature.emaillog.model.EmailLog.builder()
+                            .orgId(orgId)
+                            .category(com.braify.feature.emaillog.model.EmailLog.Category.OTHER)
+                            .recipient(recipient)
+                            .subject("Braify — email configuration test")
+                            .createdBy(caller != null ? caller.getId() : null)
+                            .build(),
+                    () -> emailDispatcher.sendHtmlEmail(
+                            orgId, recipient, "Braify — email configuration test",
+                            probeHtml(), null));
             log.info("Email config test sent for org '{}' to '{}' (id={})",
                     orgId, recipient, res != null ? res.getId() : null);
             return result(true, "Test email sent to " + recipient + ".");

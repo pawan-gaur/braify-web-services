@@ -38,7 +38,8 @@ class QuotaServiceTest {
         when(auditor.getCurrentAuditor()).thenReturn(Optional.of("test"));
         when(configs.save(any())).thenAnswer(i -> i.getArgument(0));
         svc = new QuotaService(configs, usage, mock(AppUserRepository.class), mock(OrganizationRepository.class), mongo, auditor,
-                mock(com.braify.feature.fileupload.repository.OrgFileUsageRepository.class));
+                mock(com.braify.feature.fileupload.repository.OrgFileUsageRepository.class),
+                mock(com.braify.feature.emaillog.service.EmailCounts.class));
     }
 
     private OrgQuotaConfig saved() {
