@@ -65,14 +65,18 @@ public class ESignTemplateService {
                 .orElseThrow(() -> new IllegalArgumentException("Document not found: " + docId));
         if (!orgId.equals(doc.getOrgId())) throw new AccessDeniedException("Access denied to document: " + docId);
 
+        // Signers the sender removed (and their fields) aren't part of the template, as they aren't
+        // part of the final document. The dialog builds its role labels the same way.
         List<ESignDocument.Signatory> signers = doc.getSignatories() == null ? List.of()
-                : doc.getSignatories().stream().sorted(Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder)).toList();
+                : doc.getSignatories().stream()
+                    .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.REMOVED)
+                    .sorted(Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder)).toList();
         int roleCount = Math.max(1, signers.size());
         Map<String, Integer> roleOf = new HashMap<>();
         for (int i = 0; i < signers.size(); i++) roleOf.put(signers.get(i).getId(), i);
 
         List<ESignTemplate.Field> fields = new ArrayList<>();
-        for (ESignSignatureField f : fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId)) {
+        for (ESignSignatureField f : ESignClientService.withoutRemovedSigners(doc, fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId))) {
             boolean creator = f.getFilledBy() == ESignSignatureField.FilledBy.CREATOR;
             fields.add(ESignTemplate.Field.builder()
                     .roleIndex(creator ? 0 : roleOf.getOrDefault(f.getSignatoryId(), 0))

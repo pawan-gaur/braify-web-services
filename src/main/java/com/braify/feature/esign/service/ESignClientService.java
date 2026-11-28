@@ -74,7 +74,7 @@ public class ESignClientService {
         }
 
         List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(doc.getId());
-        DocumentResponse resp = DocumentResponse.from(doc, fields, true);  // include sourcePdf for signing UI
+        DocumentResponse resp = signerFacing(doc, fields, true);  // include sourcePdf for signing UI
         resp.setCurrentSignatoryId(signatory != null ? signatory.getId() : null);
         // Cloud-stored docs: give the signing client a pre-signed URL for the source PDF.
         resp.setSourcePdfUrl(esignStorage.sourcePresignedUrl(doc));
@@ -108,7 +108,7 @@ public class ESignClientService {
                        "signatory", signatory != null ? signatory.getEmail() : doc.getClientEmail()));
 
         List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(doc.getId());
-        DocumentResponse resp = DocumentResponse.from(doc, fields, true);
+        DocumentResponse resp = signerFacing(doc, fields, true);
         resp.setCurrentSignatoryId(signatory != null ? signatory.getId() : null);
         resp.setSourcePdfUrl(esignStorage.sourcePresignedUrl(doc));
         return resp;
@@ -138,7 +138,7 @@ public class ESignClientService {
         ESignDocument doc = docForView(rawViewJwt);
         String docId = doc.getId();
         List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
-        return DocumentResponse.from(doc, fields, false);
+        return signerFacing(doc, fields, false);
     }
 
     /**
@@ -199,6 +199,7 @@ public class ESignClientService {
             if (!token.getSignatoryId().equals(owner))
                 throw new SecurityException("This field belongs to a different signatory");
         }
+        resolveSignatory(doc, token);   // refuses a removed signer before anything is saved
 
         ESignSignatureField.SigningMethod method = validateFieldValue(field, req);
         field.setValue(req.getValue());
@@ -247,13 +248,15 @@ public class ESignClientService {
             throw new IllegalStateException("Required fields not signed: " + unsigned);
 
         // Consume this signatory's token + mark them signed
-        tokenService.markUsed(token.getJti());
         LocalDateTime signedAt = LocalDateTime.now();
         if (signatory != null) {
-            docUpdates.markSigned(doc.getId(), signatory.getId(), signedAt);
+            // Conditional on not REMOVED: if the sender removed them a moment ago, the removal wins.
+            if (!docUpdates.markSigned(doc.getId(), signatory.getId(), signedAt))
+                throw new SigningLinkException(SigningLinkException.Reason.REMOVED, REMOVED_MESSAGE);
             signatory.setStatus(ESignDocument.SignatoryStatus.SIGNED);
             signatory.setSignedAt(signedAt);
         }
+        tokenService.markUsed(token.getJti());
 
         auditService.log(doc.getId(), token.getClientEmail(),
                 ESignAuditEvent.ActorType.CLIENT,
@@ -278,7 +281,7 @@ public class ESignClientService {
             }
         }
 
-        return DocumentResponse.from(result, allFields, false);
+        return signerFacing(result, allFields, false);
     }
 
     // ── Async finalization ───────────────────────────────────────────────────
@@ -328,7 +331,7 @@ public class ESignClientService {
 
             // 1. Stamp signatures onto the source PDF (fetched from cloud or legacy bytes)
             byte[] sourceBytes = esignStorage.resolveSourceBytes(doc);
-            byte[] signedBytes = pdfService.stampSignatures(doc, sourceBytes, fields, creatorName, creatorEmail);
+            byte[] signedBytes = pdfService.stampSignatures(doc, sourceBytes, withoutRemovedSigners(doc, fields), creatorName, creatorEmail);
             String hash = pdfService.sha256Hex(signedBytes);
 
             // 2. Upload the signed PDF to cloud storage; keep only the reference.
@@ -394,6 +397,9 @@ public class ESignClientService {
                 .orElseThrow(() -> new SecurityException("Invalid or expired signing token"));
 
         ESignDocument doc = fetchDoc(docId);
+
+        // This path accepts used/revoked links (uploads come after submitting), so check removal here.
+        requireLinkHolderNotRemoved(doc, rawJwt);
 
         // Creator must have enabled client uploads for this document
         if (!doc.isAllowClientUpload()) {
@@ -492,6 +498,7 @@ public class ESignClientService {
                 .orElseThrow(() -> new SecurityException("Invalid or expired signing token"));
 
         ESignDocument doc = fetchDoc(docId);
+        requireLinkHolderNotRemoved(doc, rawJwt);   // accepts used/revoked links, so check here
         return doc.getClientAttachments().stream()
                 .filter(a -> attachmentId.equals(a.getId()))
                 .findFirst()
@@ -526,7 +533,7 @@ public class ESignClientService {
             throw new IllegalStateException("Document is not yet completed");
 
         List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
-        DocumentResponse dr = DocumentResponse.from(doc, fields, false);
+        DocumentResponse dr = signerFacing(doc, fields, false);
 
         String storedHash = doc.getSignedPdfHash();
         String computedHash = null;
@@ -638,6 +645,11 @@ public class ESignClientService {
         if (doc.getStatus() == null) {
             return new SigningLinkException(SigningLinkException.Reason.INVALID, "This signing link isn't valid.");
         }
+        // Removed by the sender: say so plainly, whatever state the document is in.
+        if (peek.email() != null && doc.getSignatories() != null && doc.getSignatories().stream().anyMatch(x ->
+                peek.email().equalsIgnoreCase(x.getEmail()) && x.getStatus() == ESignDocument.SignatoryStatus.REMOVED)) {
+            return new SigningLinkException(SigningLinkException.Reason.REMOVED, REMOVED_MESSAGE);
+        }
 
         switch (doc.getStatus()) {
             case CANCELLED:
@@ -666,10 +678,28 @@ public class ESignClientService {
     /** Resolves the signatory a token belongs to. Returns null for legacy single-signer tokens. */
     private ESignDocument.Signatory resolveSignatory(ESignDocument doc, ESignSigningToken token) {
         if (token.getSignatoryId() == null || doc.getSignatories() == null) return null;
-        return doc.getSignatories().stream()
-                .filter(s -> token.getSignatoryId().equals(s.getId()))
+        ESignDocument.Signatory s = doc.getSignatories().stream()
+                .filter(x -> token.getSignatoryId().equals(x.getId()))
                 .findFirst()
                 .orElse(null);
+        requireNotRemoved(s);
+        return s;
+    }
+
+    static final String REMOVED_MESSAGE = "You no longer have access to this document — the sender removed you as a signer.";
+
+    /** For the paths that accept used / revoked links (attachments): refuse a removed signer. */
+    private void requireLinkHolderNotRemoved(ESignDocument doc, String rawJwt) {
+        String email = tokenService.peekSigningToken(rawJwt).map(ESignTokenService.TokenPeek::email).orElse(null);
+        if (email == null || doc.getSignatories() == null) return;
+        doc.getSignatories().stream().filter(x -> email.equalsIgnoreCase(x.getEmail())).findFirst()
+                .ifPresent(ESignClientService::requireNotRemoved);
+    }
+
+    /** A signer the sender removed can't open, consent, fill, submit or upload anything. */
+    private static void requireNotRemoved(ESignDocument.Signatory s) {
+        if (s != null && s.getStatus() == ESignDocument.SignatoryStatus.REMOVED)
+            throw new SigningLinkException(SigningLinkException.Reason.REMOVED, REMOVED_MESSAGE);
     }
 
     /**
@@ -698,10 +728,16 @@ public class ESignClientService {
     }
 
     /** SEQUENTIAL mode: issue a token for the next not-yet-signed signatory and email them. */
+    /** Sequential mode: hand the document to the next signer (used after a removal too). */
+    public void inviteNextSignatoryIfAny(ESignDocument doc, String ip, String ua) {
+        if (doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL && doc.getSignatories() != null)
+            inviteNextSignatory(doc, ip, ua);
+    }
+
     private void inviteNextSignatory(ESignDocument doc, String ip, String ua) {
         ESignDocument.Signatory next = doc.getSignatories().stream()
                 .sorted(java.util.Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder))
-                .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.SIGNED)
+                .filter(s -> ESignDocument.SignatoryStatus.awaiting(s.getStatus()))
                 .findFirst()
                 .orElse(null);
         if (next == null) return;
@@ -780,6 +816,41 @@ public class ESignClientService {
     static boolean isFilled(ESignSignatureField f) {
         if (f.getValue() == null || f.getValue().isBlank()) return false;
         return f.getFieldType() != ESignSignatureField.FieldType.CHECKBOX || "true".equals(f.getValue());
+    }
+
+    /**
+     * Fields that belong to a removed signer are left off the signed PDF (unassigned signer fields
+     * belong to the first signatory, as everywhere else).
+     */
+    static List<ESignSignatureField> withoutRemovedSigners(ESignDocument doc, List<ESignSignatureField> fields) {
+        if (doc.getSignatories() == null || doc.getSignatories().isEmpty()) return fields;
+        java.util.Set<String> removed = new java.util.HashSet<>();
+        for (ESignDocument.Signatory x : doc.getSignatories())
+            if (x.getStatus() == ESignDocument.SignatoryStatus.REMOVED && x.getId() != null) removed.add(x.getId());
+        if (removed.isEmpty()) return fields;
+        String firstId = doc.getSignatories().get(0).getId();
+        return fields.stream().filter(f -> f.getFilledBy() == ESignSignatureField.FilledBy.CREATOR
+                || !removed.contains(f.getSignatoryId() != null ? f.getSignatoryId() : firstId)).toList();
+    }
+
+    /**
+     * Responses for signers, CC viewers and public verify: signers the sender removed — and their
+     * fields — are left out, so co-signers see neither the person nor the removal reason. (The
+     * creator's own document view keeps them, marked removed.)
+     */
+    private static DocumentResponse signerFacing(ESignDocument doc, List<ESignSignatureField> fields, boolean includePdf) {
+        DocumentResponse r = DocumentResponse.from(doc, withoutRemovedSigners(doc, fields), includePdf);
+        if (r.getSignatories() != null && r.getSignatories().stream().anyMatch(x -> "REMOVED".equals(x.getStatus()))) {
+            var kept = r.getSignatories().stream().filter(x -> !"REMOVED".equals(x.getStatus()))
+                    .sorted(java.util.Comparator.comparingInt(DocumentResponse.SignatoryResponse::getSigningOrder)).toList();
+            r.setSignatories(kept);
+            // clientName/clientEmail mirror the first signer — never a removed one (e.g. on public verify).
+            if (!kept.isEmpty() && r.getClientEmail() != null && kept.stream().noneMatch(x -> r.getClientEmail().equalsIgnoreCase(x.getEmail()))) {
+                r.setClientName(kept.get(0).getName());
+                r.setClientEmail(kept.get(0).getEmail());
+            }
+        }
+        return r;
     }
 
     /** In-app notice to the sender that the next signer's invitation couldn't be emailed. */

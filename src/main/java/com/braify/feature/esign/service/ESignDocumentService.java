@@ -601,6 +601,158 @@ public class ESignDocumentService {
         return DocumentResponse.from(fresh, fields, false);
     }
 
+    // ── Remove / restore a signatory ────────────────────────────────────────
+
+    /**
+     * The sender takes a signer off a document that is out for signing, before that person signs.
+     * <ul>
+     *   <li>Only a signer who hasn't signed (PENDING / VIEWED); never the last one when nobody has
+     *       signed yet (cancel instead).</li>
+     *   <li>Their links are revoked and every signing path refuses them; the document disappears
+     *       from their signer inbox; they get no completion copy. They are not notified.</li>
+     *   <li>Their fields (and anything half-filled) are dropped from the signed PDF; they are left
+     *       off the certificate. The removal (and optional reason) is in the audit trail.</li>
+     *   <li>Sequential: if it was their turn, the next signer is invited. If everyone left has
+     *       signed, the document completes.</li>
+     * </ul>
+     * Race-safe: the status change is conditional, so a removal and that signer's submit can't
+     * both succeed.
+     */
+    public DocumentResponse removeSignatory(String docId, String signatoryId, String reason,
+                                            UserDetailsImpl principal, String ip, String ua) {
+        ESignDocument doc = getAccessibleDoc(docId, principal);
+        if (!ESignDocUpdates.SIGNING_OPEN.contains(doc.getStatus()))
+            throw new IllegalStateException("Signers can only be removed while the document is out for signing.");
+        List<ESignDocument.Signatory> sigs = doc.getSignatories() == null ? List.of() : doc.getSignatories();
+        ESignDocument.Signatory target = sigs.stream().filter(x -> signatoryId.equals(x.getId())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Signatory not found: " + signatoryId));
+        if (target.getStatus() == ESignDocument.SignatoryStatus.SIGNED)
+            throw new IllegalStateException(nameOf(target) + " has already signed and can't be removed.");
+        if (target.getStatus() == ESignDocument.SignatoryStatus.REMOVED)
+            throw new IllegalStateException(nameOf(target) + " has already been removed.");
+        assertRemovable(sigs, signatoryId);
+
+        boolean wasTheirTurn = doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL
+                && currentTurnHolder(sigs).map(t -> signatoryId.equals(t.getId())).orElse(false);
+        String cleanReason = reason == null || reason.isBlank() ? null
+                : (reason.trim().length() > 500 ? reason.trim().substring(0, 500) : reason.trim());
+
+        LocalDateTime now = LocalDateTime.now();
+        if (!docUpdates.removeSignatory(docId, signatoryId, principal.getUsername(), cleanReason, now))
+            throw new IllegalStateException("This signer just signed or the document changed — refresh and try again.");
+
+        tokenService.revokeForSignatory(docId, signatoryId);
+        clearSignerFieldValues(doc, signatoryId);
+
+        Map<String, Object> meta = new java.util.LinkedHashMap<>();
+        meta.put("signatory", target.getEmail());
+        meta.put("name", target.getName());
+        if (cleanReason != null) meta.put("reason", cleanReason);
+        auditService.log(docId, principal.getUsername(), ESignAuditEvent.ActorType.CREATOR,
+                ESignAuditEvent.EventType.SIGNATORY_REMOVED, ip, ua, meta);
+        auditLogService.log(docId, doc.getTitle(), AuditLog.Action.UPDATED, AuditLog.ResourceType.E_SIGN, 0,
+                Map.of("action", "SIGNATORY_REMOVED", "signatory", String.valueOf(target.getEmail())),
+                principal.getUsername(), principal.getOrgId());
+
+        // Everyone left has signed → finalize, exactly as when the last person signs.
+        ESignDocument completed = docUpdates.completeIfAllSigned(docId, now);
+        if (completed != null) {
+            // (finalization publishes the "completed" event; nobody "signed" here)
+            clientService.finalizeDocumentAsync(completed, fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId), ip, ua);
+        } else if (wasTheirTurn) {
+            clientService.inviteNextSignatoryIfAny(reload(docId), ip, ua);
+        }
+
+        ESignDocument fresh = reload(docId);
+        return DocumentResponse.from(fresh, fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId), false);
+    }
+
+    /**
+     * Undo a removal while the document is still out for signing: the signer gets a fresh link
+     * (old ones stay dead). Sequential: they get it when it's their turn — if their position is
+     * before the current turn, they become the turn and later signers' links are withdrawn
+     * (re-sent when it's their turn again), so the order holds.
+     */
+    public DocumentResponse restoreSignatory(String docId, String signatoryId,
+                                             UserDetailsImpl principal, String ip, String ua) {
+        ESignDocument doc = getAccessibleDoc(docId, principal);
+        if (!ESignDocUpdates.SIGNING_OPEN.contains(doc.getStatus()))
+            throw new IllegalStateException("Signers can only be restored while the document is out for signing.");
+        if (doc.getTokenExpiresAt() != null && doc.getTokenExpiresAt().isBefore(LocalDateTime.now()))
+            throw new IllegalStateException("The signing window has ended — reactivate the document first.");
+        if (!docUpdates.restoreSignatory(docId, signatoryId))
+            throw new IllegalStateException("This signer isn't removed (or the document changed) — refresh and try again.");
+
+        ESignDocument fresh = reload(docId);
+        ESignDocument.Signatory s = fresh.getSignatories().stream().filter(x -> signatoryId.equals(x.getId()))
+                .findFirst().orElseThrow();
+        boolean sequential = fresh.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL;
+        boolean invite = !sequential || currentTurnHolder(fresh.getSignatories())
+                .map(t -> signatoryId.equals(t.getId())).orElse(false);
+
+        String warning = null;
+        if (invite) {
+            if (sequential) {
+                // They're the turn again: links already sent to later signers are withdrawn.
+                for (ESignDocument.Signatory other : fresh.getSignatories())
+                    if (!signatoryId.equals(other.getId()) && ESignDocument.SignatoryStatus.awaiting(other.getStatus()))
+                        tokenService.revokeForSignatory(docId, other.getId());
+            }
+            int days = fresh.getTokenExpiresAt() != null
+                    ? (int) Math.max(1, java.time.Duration.between(LocalDateTime.now(), fresh.getTokenExpiresAt()).toDays())
+                    : 7;
+            String token = tokenService.issueSigningToken(fresh, s, days);
+            if (s.getInvitedAt() == null) s.setInvitedAt(LocalDateTime.now());
+            docUpdates.setSignatoryToken(docId, s);
+            if (!emailService.sendSigningInvitation(fresh, s.getName(), s.getEmail(), false, token))
+                warning = nameOf(s) + " was restored, but the signing link couldn't be emailed — use Resend.";
+        }
+
+        auditService.log(docId, principal.getUsername(), ESignAuditEvent.ActorType.CREATOR,
+                ESignAuditEvent.EventType.SIGNATORY_RESTORED, ip, ua,
+                Map.of("signatory", String.valueOf(s.getEmail()), "invited", invite));
+        auditLogService.log(docId, fresh.getTitle(), AuditLog.Action.UPDATED, AuditLog.ResourceType.E_SIGN, 0,
+                Map.of("action", "SIGNATORY_RESTORED", "signatory", String.valueOf(s.getEmail())),
+                principal.getUsername(), principal.getOrgId());
+
+        DocumentResponse resp = DocumentResponse.from(reload(docId), fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId), false);
+        resp.setSendWarning(warning);
+        return resp;
+    }
+
+    /** Never leave a document with nobody to sign and no signature: cancel it instead. */
+    static void assertRemovable(List<ESignDocument.Signatory> sigs, String signatoryId) {
+        boolean othersAwaiting = sigs.stream().anyMatch(x -> !signatoryId.equals(x.getId())
+                && ESignDocument.SignatoryStatus.awaiting(x.getStatus()));
+        boolean anySigned = sigs.stream().anyMatch(x -> x.getStatus() == ESignDocument.SignatoryStatus.SIGNED);
+        if (!othersAwaiting && !anySigned)
+            throw new IllegalStateException("This is the only remaining signer — cancel the document instead.");
+    }
+
+    /** Sequential turn: the lowest-order signer still expected to sign. */
+    static java.util.Optional<ESignDocument.Signatory> currentTurnHolder(List<ESignDocument.Signatory> sigs) {
+        return sigs.stream().filter(x -> ESignDocument.SignatoryStatus.awaiting(x.getStatus()))
+                .min(java.util.Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder));
+    }
+
+    /** Drops anything the removed signer had filled in (their fields stay, unassigned to anyone signing). */
+    private void clearSignerFieldValues(ESignDocument doc, String signatoryId) {
+        String firstId = doc.getSignatories().get(0).getId();
+        Criteria owner = signatoryId.equals(firstId)
+                ? new Criteria().orOperator(Criteria.where("signatoryId").is(signatoryId), Criteria.where("signatoryId").is(null))
+                : Criteria.where("signatoryId").is(signatoryId);
+        Query q = Query.query(new Criteria().andOperator(
+                Criteria.where("documentId").is(doc.getId()),
+                Criteria.where("filledBy").ne(ESignSignatureField.FilledBy.CREATOR),
+                owner));
+        mongoTemplate.updateMulti(q, new org.springframework.data.mongodb.core.query.Update()
+                .unset("value").unset("signedAt").unset("signingMethod"), ESignSignatureField.class);
+    }
+
+    private static String nameOf(ESignDocument.Signatory s) {
+        return s.getName() != null && !s.getName().isBlank() ? s.getName() : s.getEmail();
+    }
+
     // ── Resend invitation ────────────────────────────────────────────────────
 
     public DocumentResponse resendDocument(String docId,
@@ -622,7 +774,7 @@ public class ESignDocumentService {
         doc.setTokenExpiresAt(java.time.LocalDateTime.now().plusDays(tokenValidDays));
 
         List<ESignDocument.Signatory> pending = effectiveSignatories(doc).stream()
-                .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.SIGNED)
+                .filter(s -> ESignDocument.SignatoryStatus.awaiting(s.getStatus()))   // not signed, not removed
                 .toList();
         boolean first = true;
         List<java.util.function.Supplier<Boolean>> sends = new ArrayList<>();
@@ -689,7 +841,7 @@ public class ESignDocumentService {
 
         // Re-invite whoever still needs to sign (SEQUENTIAL → the current one only; PARALLEL → all).
         List<ESignDocument.Signatory> pending = effectiveSignatories(doc).stream()
-                .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.SIGNED)
+                .filter(s -> ESignDocument.SignatoryStatus.awaiting(s.getStatus()))   // not signed, not removed
                 .toList();
         boolean first = true;
         List<java.util.function.Supplier<Boolean>> sends = new ArrayList<>();
@@ -747,6 +899,8 @@ public class ESignDocumentService {
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Signatory not found: " + signatoryId));
 
+        if (target.getStatus() == ESignDocument.SignatoryStatus.REMOVED)
+            throw new IllegalStateException("This signer was removed from the document — restore them to send a new link.");
         if (target.getStatus() == ESignDocument.SignatoryStatus.SIGNED)
             throw new IllegalStateException("This signatory has already signed the document");
 
@@ -754,7 +908,7 @@ public class ESignDocumentService {
         if (doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL) {
             ESignDocument.Signatory current = sigs.stream()
                     .sorted(java.util.Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder))
-                    .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.SIGNED)
+                    .filter(s -> ESignDocument.SignatoryStatus.awaiting(s.getStatus()))   // not signed, not removed
                     .findFirst().orElse(null);
             if (current == null || !current.getId().equals(target.getId()))
                 throw new IllegalStateException(
@@ -956,7 +1110,7 @@ public class ESignDocumentService {
         if (sigs == null || sigs.isEmpty()) return List.of();
 
         List<ESignDocument.Signatory> unsigned = sigs.stream()
-                .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.SIGNED)
+                .filter(s -> ESignDocument.SignatoryStatus.awaiting(s.getStatus()))   // not signed, not removed
                 .toList();
 
         if (doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL) {

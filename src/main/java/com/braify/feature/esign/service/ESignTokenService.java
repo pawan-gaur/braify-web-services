@@ -196,6 +196,18 @@ public class ESignTokenService {
         return active.size();
     }
 
+    /** Revokes every still-active signing token of one signatory (removed by the sender). */
+    public int revokeForSignatory(String documentId, String signatoryId) {
+        if (signatoryId == null) return 0;
+        LocalDateTime now = LocalDateTime.now();
+        List<ESignSigningToken> active = tokenRepo.findAllByDocumentIdAndUsedFalseAndRevokedAtIsNull(documentId).stream()
+                .filter(t -> signatoryId.equals(t.getSignatoryId()))
+                .toList();
+        active.forEach(t -> { t.setRevokedAt(now); tokenRepo.save(t); });
+        if (!active.isEmpty()) log.info("Revoked {} signing token(s) of signatory '{}' on document '{}'", active.size(), signatoryId, documentId);
+        return active.size();
+    }
+
     /** Marks the token as used after successful document submission. */
     public void markUsed(String jti) {
         tokenRepo.findByJti(jti).ifPresent(t -> {

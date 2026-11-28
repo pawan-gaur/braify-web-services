@@ -192,7 +192,14 @@ public class ESignDocument {
     private List<CompletionNotification> completionNotifications = new ArrayList<>();
 
     /* ── Signatory sub-document ─────────────────────────────────────────── */
-    public enum SignatoryStatus { PENDING, VIEWED, SIGNED }
+    /**
+     * REMOVED: taken off the document by the sender before signing — no access, fields dropped,
+     * not counted for completion; can be restored while the document is still out for signing.
+     */
+    public enum SignatoryStatus { PENDING, VIEWED, SIGNED, REMOVED;
+        /** Still expected to sign (not signed, not removed). Null counts as pending (legacy). */
+        public static boolean awaiting(SignatoryStatus s) { return s == null || s == PENDING || s == VIEWED; }
+    }
 
     @Data @Builder @NoArgsConstructor @AllArgsConstructor
     public static class Signatory {
@@ -222,6 +229,11 @@ public class ESignDocument {
          */
         @Builder.Default
         private boolean remindersOptedOut = false;
+
+        /** Set while status is REMOVED: when, by whom (email) and why (optional). */
+        private LocalDateTime removedAt;
+        private String        removedBy;
+        private String        removedReason;
     }
 
     @Data @Builder @NoArgsConstructor @AllArgsConstructor

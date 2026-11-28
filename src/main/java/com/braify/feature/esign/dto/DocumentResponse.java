@@ -132,6 +132,9 @@ public class DocumentResponse {
         private LocalDateTime lastReminderAt; // when the most recent reminder was emailed (null = none)
         private int           reminderCount;  // how many reminders this signatory has received
         private boolean       remindersOptedOut; // signer unsubscribed from reminders for this doc
+        private LocalDateTime removedAt;      // REMOVED: when the sender removed them
+        private String        removedBy;
+        private String        removedReason;
 
         public static SignatoryResponse from(ESignDocument.Signatory s) {
             return SignatoryResponse.builder()
@@ -146,6 +149,9 @@ public class DocumentResponse {
                     .lastReminderAt(s.getLastReminderAt())
                     .reminderCount(s.getReminderCount())
                     .remindersOptedOut(s.isRemindersOptedOut())
+                    .removedAt(s.getRemovedAt())
+                    .removedBy(s.getRemovedBy())
+                    .removedReason(s.getRemovedReason())
                     .build();
         }
     }
