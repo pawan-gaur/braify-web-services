@@ -43,11 +43,14 @@ public class AuditLogService {
      *   <li>v2 hashed {@code LocalDateTime.now()} at microsecond precision, but Mongo stores
      *       milliseconds — so no v2 entry could ever be re-verified (every nightly check reported
      *       the whole chain as broken). v2 entries are now counted as {@code legacyUnverified}.</li>
-     *   <li>v3 stamps the timestamp at millisecond precision before hashing, so the value hashed is
-     *       exactly the value stored. A new chain starts at the first v3 entry.</li>
+     *   <li>v3 truncated to milliseconds, but {@code AuditLog.timestamp} was still {@code @CreatedDate},
+     *       so Mongo auditing replaced it with a later {@code now()} on save — still unverifiable.</li>
+     *   <li>v4: no auditing annotation; the millisecond timestamp set here is what gets stored, and
+     *       date values inside {@code changes} are canonicalised to epoch millis (Mongo stores them
+     *       as BSON dates). A new chain starts at the first v4 entry.</li>
      * </ul>
      */
-    static final int HASH_VERSION = 3;
+    static final int HASH_VERSION = 4;
 
     /** Serialises the {@code changes} map deterministically (sorted keys) for hashing. */
     private static final ObjectMapper HASH_MAPPER =
@@ -150,10 +153,38 @@ public class AuditLogService {
      * sub-document Maps (at verify time) normalise to the same tree, then sorted by key.
      * This keeps the hash reproducible across write and verification.
      */
-    private static String changesJson(Map<String, Object> changes) {
+    static String changesJson(Map<String, Object> changes) {
         if (changes == null || changes.isEmpty()) return "";
-        try { return HASH_MAPPER.writeValueAsString(HASH_MAPPER.convertValue(changes, Object.class)); }
+        try { return HASH_MAPPER.writeValueAsString(HASH_MAPPER.convertValue(canonical(changes), Object.class)); }
         catch (Exception ex) { return String.valueOf(changes); }
+    }
+
+    /**
+     * Rewrites values whose in-memory form differs from what comes back from Mongo: dates and
+     * times (stored as BSON dates, read back as {@link Date}) become epoch millis (same zone rule
+     * as Spring Data's converters), BigDecimal (stored as a string) its plain string, ObjectId its hex.
+     * Maps and collections are walked; anything else is left for Jackson.
+     */
+    private static Object canonical(Object v) {
+        if (v == null) return null;
+        if (v instanceof Map<?, ?> m) {
+            Map<String, Object> out = new TreeMap<>();
+            m.forEach((k, val) -> out.put(String.valueOf(k), canonical(val)));
+            return out;
+        }
+        if (v instanceof Collection<?> c) return c.stream().map(AuditLogService::canonical).toList();
+        if (v instanceof Object[] a)      return Arrays.stream(a).map(AuditLogService::canonical).toList();
+        if (v instanceof Date d)          return d.getTime();
+        if (v instanceof java.time.Instant i)        return i.toEpochMilli();
+        // Same zone rule as Spring Data's JSR-310 converters (system default; UTC on the servers)
+        if (v instanceof LocalDateTime t)            return t.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        if (v instanceof LocalDate d)                return d.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        if (v instanceof java.time.OffsetDateTime t) return t.toInstant().toEpochMilli();
+        if (v instanceof java.time.ZonedDateTime t)  return t.toInstant().toEpochMilli();
+        if (v instanceof java.math.BigDecimal b)     return b.toPlainString();
+        if (v instanceof org.bson.types.ObjectId o)  return o.toHexString();
+        if (v instanceof Enum<?> e)                  return e.name();
+        return v;
     }
 
     private static String nullSafe(String s) { return s != null ? s : ""; }
