@@ -25,6 +25,7 @@ import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 @Slf4j
@@ -36,8 +37,17 @@ public class AuditLogService {
     private final AppUserRepository  userRepository;
     private final MongoTemplate      mongoTemplate;
 
-    /** Current hashing scheme: full-record + append-only chain. */
-    private static final int HASH_VERSION = 2;
+    /**
+     * Current hashing scheme: full-record + append-only chain.
+     * <ul>
+     *   <li>v2 hashed {@code LocalDateTime.now()} at microsecond precision, but Mongo stores
+     *       milliseconds — so no v2 entry could ever be re-verified (every nightly check reported
+     *       the whole chain as broken). v2 entries are now counted as {@code legacyUnverified}.</li>
+     *   <li>v3 stamps the timestamp at millisecond precision before hashing, so the value hashed is
+     *       exactly the value stored. A new chain starts at the first v3 entry.</li>
+     * </ul>
+     */
+    static final int HASH_VERSION = 3;
 
     /** Serialises the {@code changes} map deterministically (sorted keys) for hashing. */
     private static final ObjectMapper HASH_MAPPER =
@@ -91,7 +101,7 @@ public class AuditLogService {
      * detectable; including previousHash chains records so deletions / insertions /
      * reordering are detectable too.
      */
-    private static String computeHash(AuditLog e) {
+    static String computeHash(AuditLog e) {
         String payload = String.join("|",
                 nullSafe(e.getTemplateId()),
                 nullSafe(e.getTemplateName()),
@@ -122,6 +132,16 @@ public class AuditLogService {
         } catch (Exception ex) {
             return null; // NoSuchAlgorithmException — should never happen for SHA-256
         }
+    }
+
+    /**
+     * Timestamp for the next chain entry: millisecond precision (what Mongo stores, so the hashed
+     * value survives the round trip) and never earlier than the previous entry (the verifier walks
+     * the chain in timestamp order).
+     */
+    static LocalDateTime chainTimestamp(LocalDateTime now, LocalDateTime previous) {
+        LocalDateTime ts = now.truncatedTo(ChronoUnit.MILLIS);
+        return previous != null && ts.isBefore(previous) ? previous : ts;
     }
 
     /**
@@ -156,9 +176,7 @@ public class AuditLogService {
             }
             // Stamp the timestamp under the lock so entries are linked in exactly the order the
             // verifier walks them (timestamp asc, id asc); never let it go backwards.
-            LocalDateTime ts = LocalDateTime.now();
-            if (lastChainTimestamp != null && ts.isBefore(lastChainTimestamp)) ts = lastChainTimestamp;
-            entry.setTimestamp(ts);
+            entry.setTimestamp(chainTimestamp(LocalDateTime.now(), lastChainTimestamp));
             entry.setPreviousHash(lastChainHash);
             entry.setHashVersion(HASH_VERSION);
             entry.setIntegrityHash(computeHash(entry));

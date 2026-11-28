@@ -217,9 +217,10 @@ public class AuditLog {
     private String previousHash;
 
     /**
-     * Hashing scheme version. v2 = full-record + chained hash (current). Entries with
-     * a null/0 version are legacy (old partial hash, no chain) and are reported as
-     * "unverified" rather than "tampered" during verification.
+     * Hashing scheme version. v3 = full-record + chained hash over a millisecond timestamp
+     * (current). Older entries — null/0 (partial hash, no chain) and v2 (hashed a microsecond
+     * timestamp that Mongo can't store, so not re-verifiable) — are reported as "unverified"
+     * rather than "tampered" during verification.
      */
     @Builder.Default
     private int hashVersion = 0;
