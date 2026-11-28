@@ -200,9 +200,9 @@ public class ESignClientService {
                 throw new SecurityException("This field belongs to a different signatory");
         }
 
+        ESignSignatureField.SigningMethod method = validateFieldValue(field, req);
         field.setValue(req.getValue());
-        field.setSigningMethod(ESignSignatureField.SigningMethod.valueOf(
-                req.getSigningMethod().toUpperCase()));
+        field.setSigningMethod(method);
         field.setSignedAt(LocalDateTime.now());
         field.setSignedTimeZone(req.getTimeZone());   // signer's browser timezone, for display
         if (req.getFontSize() != null && req.getFontSize() > 0)
@@ -239,7 +239,7 @@ public class ESignClientService {
             throw new IllegalStateException(
                     "There is nothing for you to sign on this document. Please contact the sender.");
         List<String> unsigned = myFields.stream()
-                .filter(f -> f.isRequired() && (f.getValue() == null || f.getValue().isBlank()))
+                .filter(f -> f.isRequired() && !isFilled(f))
                 .map(f -> f.getLabel() != null ? f.getLabel() : f.getId())
                 .toList();
 
@@ -722,6 +722,64 @@ public class ESignClientService {
                      : Map.of("sequentialNext", next.getEmail(), "error", "invitation email failed"));
         // The document would otherwise stall silently until it expires — tell the sender.
         if (!sent) notifyInviteFailed(doc, next);
+    }
+
+    // ── Field value validation ──────────────────────────────────────────────
+
+    static final int MAX_IMAGE_DATA_URL_CHARS = 2_800_000;   // ≈2 MB image as base64
+    static final int MAX_TEXT_CHARS = 500;
+    private static final java.util.regex.Pattern IMAGE_DATA_URL =
+            java.util.regex.Pattern.compile("^data:image/(png|jpe?g);base64,([A-Za-z0-9+/=\\r\\n]+)$");
+
+    /**
+     * Rejects values that would break finalization or slip past the required-field check:
+     * unknown/missing signing method (was a 500), malformed or oversized images, over-long or
+     * control-character text, non-ISO dates, checkbox values other than true/false.
+     * A blank value clears the field.
+     */
+    static ESignSignatureField.SigningMethod validateFieldValue(ESignSignatureField field, SignFieldRequest req) {
+        ESignSignatureField.SigningMethod method;
+        try {
+            method = ESignSignatureField.SigningMethod.valueOf(
+                    req.getSigningMethod() == null ? "" : req.getSigningMethod().trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Choose how to sign: draw, type or upload.");
+        }
+        String v = req.getValue();
+        if (v == null || v.isBlank()) return method;
+
+        ESignSignatureField.FieldType type = field.getFieldType();
+        if (type == ESignSignatureField.FieldType.CHECKBOX) {
+            if (!v.equals("true") && !v.equals("false"))
+                throw new IllegalArgumentException("A checkbox can only be ticked or unticked.");
+            return method;
+        }
+        if (method == ESignSignatureField.SigningMethod.DRAW || method == ESignSignatureField.SigningMethod.UPLOAD) {
+            if (v.length() > MAX_IMAGE_DATA_URL_CHARS)
+                throw new IllegalArgumentException("That signature image is too large (max 2 MB).");
+            java.util.regex.Matcher m = IMAGE_DATA_URL.matcher(v);
+            if (!m.matches())
+                throw new IllegalArgumentException("The signature must be a PNG or JPEG image.");
+            try { java.util.Base64.getMimeDecoder().decode(m.group(2)); }
+            catch (IllegalArgumentException e) { throw new IllegalArgumentException("The signature image is damaged — please try again."); }
+            return method;
+        }
+        // TYPE
+        if (v.length() > MAX_TEXT_CHARS)
+            throw new IllegalArgumentException("That text is too long (max " + MAX_TEXT_CHARS + " characters).");
+        if (v.chars().anyMatch(c -> Character.isISOControl(c)))
+            throw new IllegalArgumentException("That text contains characters that can't be used.");
+        if (type == ESignSignatureField.FieldType.DATE) {
+            try { java.time.LocalDate.parse(v.trim()); }
+            catch (java.time.format.DateTimeParseException e) { throw new IllegalArgumentException("Enter a valid date."); }
+        }
+        return method;
+    }
+
+    /** A required field counts as filled when it has a value — a checkbox only when ticked. */
+    static boolean isFilled(ESignSignatureField f) {
+        if (f.getValue() == null || f.getValue().isBlank()) return false;
+        return f.getFieldType() != ESignSignatureField.FieldType.CHECKBOX || "true".equals(f.getValue());
     }
 
     /** In-app notice to the sender that the next signer's invitation couldn't be emailed. */

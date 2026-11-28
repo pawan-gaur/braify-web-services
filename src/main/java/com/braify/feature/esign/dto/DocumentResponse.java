@@ -150,6 +150,9 @@ public class DocumentResponse {
         }
     }
 
+    /** Set on a successful send when some invitation emails could not be delivered (use Resend). */
+    private String sendWarning;
+
     public static DocumentResponse from(ESignDocument doc, List<ESignSignatureField> fields, boolean includePdf) {
         // Resolve each field's signer name from the document's signatories (fallback: the client name).
         java.util.Map<String, String> signatoryNames = new java.util.HashMap<>();

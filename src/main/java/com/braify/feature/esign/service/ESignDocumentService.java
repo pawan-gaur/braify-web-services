@@ -300,7 +300,7 @@ public class ESignDocumentService {
 
             // ── 3. Send document ───────────────────────────────────────────
             try {
-                sendDocument(docId, item.getTokenValidDays(), principal, ip, ua);
+                DocumentResponse sentDoc = sendDocument(docId, item.getTokenValidDays(), principal, ip, ua);
                 sent++;
                 results.add(BulkDocumentResult.builder()
                         .rowIndex(i)
@@ -309,6 +309,7 @@ public class ESignDocumentService {
                         .success(true)
                         .documentId(docId)
                         .status("PENDING")
+                        .error(sentDoc.getSendWarning())   // sent, but an invitation email failed
                         .build());
             } catch (Exception e) {
                 // Document was created (DRAFT) but send failed — record docId so
@@ -369,6 +370,17 @@ public class ESignDocumentService {
             doc.getStatus() == ESignDocument.Status.CANCELLED) {
             throw new IllegalStateException(
                     "This document can no longer be edited (status: " + doc.getStatus() + ").");
+        }
+
+        // Fields are replaced wholesale (new ids). Once a signer has started filling them in, that
+        // would silently wipe their entries mid-signing — refuse instead.
+        if (doc.getStatus() != ESignDocument.Status.DRAFT
+                && fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId).stream().anyMatch(f ->
+                        f.getFilledBy() != ESignSignatureField.FilledBy.CREATOR
+                        && f.getValue() != null && !f.getValue().isBlank())) {
+            throw new IllegalStateException(
+                    "A signer has already started filling in this document, so its fields can't be changed. "
+                    + "Cancel it and send a corrected copy instead.");
         }
 
         // Default unassigned fields to the first/only signatory.
@@ -458,17 +470,34 @@ public class ESignDocumentService {
                                          String ip, String ua) {
         ESignDocument doc = getAccessibleDoc(docId, principal);
 
-        if (doc.getStatus() == ESignDocument.Status.COMPLETED ||
-            doc.getStatus() == ESignDocument.Status.CANCELLED) {
-            throw new IllegalStateException("Document is already " + doc.getStatus());
+        // Sending is a one-time step: a document that's already out uses Resend (which doesn't
+        // charge quota). Before, a second Send — e.g. after an email-delivery error — charged again.
+        if (doc.getStatus() != ESignDocument.Status.DRAFT) {
+            throw new IllegalStateException(doc.getStatus() == ESignDocument.Status.COMPLETED
+                    || doc.getStatus() == ESignDocument.Status.CANCELLED
+                    ? "Document is already " + doc.getStatus()
+                    : "This document has already been sent — use Resend to email the signing links again.");
         }
 
         // Nothing to sign → nothing to send (checked before any quota is charged).
         assertSignable(doc, fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId));
 
+        // Claim the send atomically (a double-click can't send — or charge — twice).
+        if (mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(docId).and("status").is(ESignDocument.Status.DRAFT)),
+                new org.springframework.data.mongodb.core.query.Update().set("status", ESignDocument.Status.PENDING),
+                ESignDocument.class).getModifiedCount() == 0) {
+            throw new IllegalStateException("This document has already been sent — use Resend to email the signing links again.");
+        }
+
         // Enforce monthly e-sign quota before sending (one document = one quota unit,
-        // regardless of how many signatories it has).
-        quotaService.checkAndIncrementEsign(principal.getOrgId());
+        // regardless of how many signatories it has). Refused → back to DRAFT.
+        try {
+            quotaService.checkAndIncrementEsign(principal.getOrgId());
+        } catch (RuntimeException e) {
+            docUpdates.set(docId, Map.of("status", ESignDocument.Status.DRAFT));
+            throw e;
+        }
 
         doc.setStatus(ESignDocument.Status.PENDING);
         doc.setSentAt(java.time.LocalDateTime.now());
@@ -517,17 +546,18 @@ public class ESignDocumentService {
                 0, Map.of("clientEmail", doc.getClientEmail()),
                 principal.getUsername(), principal.getOrgId());
 
+        List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
+        DocumentResponse resp = DocumentResponse.from(doc, fields, false);
         // Surface any invitations the email provider rejected — otherwise a signatory silently
         // never receives their link (commonly an unverified sending domain on the mail provider).
+        // The document IS sent (and charged), so this is a warning on a successful response, not an
+        // error that invites a second Send.
         if (!emailFailures.isEmpty()) {
-            throw new IllegalStateException(
-                    "The document was sent, but the signing invitation could not be emailed to: "
+            resp.setSendWarning("The document was sent, but the signing invitation could not be emailed to: "
                     + String.join(", ", emailFailures)
                     + ". Verify your email sending domain/provider, then use Resend on the document.");
         }
-
-        List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
-        return DocumentResponse.from(doc, fields, false);
+        return resp;
     }
 
     /**
