@@ -323,6 +323,38 @@ public class UserService {
         return n;
     }
 
+    /**
+     * Offboarding: moves a user's e-sign documents and bulk batches to a colleague in the same org,
+     * who becomes their creator (and so can open the PDFs — PDF access is limited to the signing
+     * flow, so without this nobody could open a leaver's signed contracts). Org Admin / Platform
+     * Admin only. @return counts moved
+     */
+    public Map<String, Long> transferEsignOwnership(String fromId, String toId, AppUser caller) {
+        if (caller.getRole() != AppUser.Role.PLATFORM_ADMIN && caller.getRole() != AppUser.Role.ORG_ADMIN)
+            throw new AccessDeniedException("Only an Org Admin can transfer documents.");
+        if (toId == null || toId.isBlank() || toId.equals(fromId))
+            throw new IllegalArgumentException("Choose a different colleague to receive the documents.");
+        AppUser from = userRepository.findById(fromId).orElseThrow(() -> new RuntimeException("User not found"));
+        AppUser to   = userRepository.findById(toId).orElseThrow(() -> new RuntimeException("User not found"));
+        assertSameOrg(caller, from.getOrganizationId());
+        if (from.getOrganizationId() == null || !from.getOrganizationId().equals(to.getOrganizationId()))
+            throw new IllegalArgumentException("Documents can only move to someone in the same organisation.");
+        if (!to.isActive() || to.getRole() == AppUser.Role.SIGNER)
+            throw new IllegalArgumentException("The receiving user must be an active member of the organisation.");
+
+        Query byCreator = Query.query(Criteria.where("createdBy").is(fromId).and("orgId").is(from.getOrganizationId()));
+        org.springframework.data.mongodb.core.query.Update move =
+                new org.springframework.data.mongodb.core.query.Update().set("createdBy", toId);
+        long docs    = mongoTemplate.updateMulti(byCreator, move, com.braify.feature.esign.model.ESignDocument.class).getModifiedCount();
+        long batches = mongoTemplate.updateMulti(byCreator, move, com.braify.feature.esign.model.ESignBulkBatch.class).getModifiedCount();
+
+        auditLogService.log(from.getId(), from.getEmail(), AuditLog.Action.UPDATED, AuditLog.ResourceType.USER, 0,
+                Map.of("action", "esign ownership transferred", "to", to.getEmail(), "documents", docs, "batches", batches),
+                caller.getEmail(), from.getOrganizationId());
+        log.info("Transferred {} e-sign document(s) and {} batch(es) from '{}' to '{}'", docs, batches, from.getEmail(), to.getEmail());
+        return Map.of("documents", docs, "batches", batches);
+    }
+
     private AppUser manageable(String id, AppUser caller) {
         AppUser user = userRepository.findById(id).orElseThrow(() -> new RuntimeException("User not found"));
         assertSameOrg(caller, user.getOrganizationId());

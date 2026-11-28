@@ -131,6 +131,16 @@ public class UserController {
         return java.util.Map.of("ended", userService.signOutEverywhere(id, currentUser(auth)));
     }
 
+    @PostMapping("/{id}/transfer-esign")
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN','ORG_ADMIN')")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Move a user's e-sign documents to a colleague (offboarding)",
+            description = "Body: { \"toUserId\": \"…\" }. Returns { documents, batches } moved.")
+    public java.util.Map<String, Long> transferEsign(@PathVariable String id,
+                                                     @RequestBody java.util.Map<String, String> body,
+                                                     Authentication auth) {
+        return userService.transferEsignOwnership(id, body.get("toUserId"), currentUser(auth));
+    }
+
     @PostMapping("/{id}/resend-invite")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN','ORG_ADMIN','ADMIN')")
     public ResponseEntity<Void> resendInvite(@PathVariable String id, Authentication auth) {
