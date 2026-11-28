@@ -33,6 +33,7 @@ public class ESignClientService {
     private final ESignSignatureFieldRepository fieldRepo;
     private final AppUserRepository            userRepo;
     private final ESignTokenService            tokenService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
     private final ESignPdfService              pdfService;
     private final ESignEmailService            emailService;
     private final ESignAuditService            auditService;
@@ -366,6 +367,7 @@ public class ESignClientService {
 
         } catch (Exception e) {
             log.error("PDF finalization failed for doc {}: {}", doc.getId(), e.getMessage(), e);
+            errorReporter.reportJob("E-sign document finalization", e, doc.getOrgId());
             // Record the failure so the document isn't silently stranded at SIGNED — it stays
             // retryable (manual "Finalize now" + the retry scheduler) and the error is visible.
             try {

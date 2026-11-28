@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 public class WebhookDeliveryScheduler {
 
     private final WebhookService webhookService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     @Scheduled(fixedDelayString = "${app.webhooks.poll-ms:10000}", initialDelay = 30_000)
     public void run() {
@@ -20,6 +21,7 @@ public class WebhookDeliveryScheduler {
             if (n > 0) log.debug("Webhooks: processed {} deliveries", n);
         } catch (Exception e) {
             log.error("Webhook delivery run failed: {}", e.getMessage(), e);
+            errorReporter.reportJob("Webhook delivery", e);
         }
     }
 }

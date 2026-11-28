@@ -4,6 +4,7 @@ import com.braify.feature.audit.model.AuditLog;
 import com.braify.feature.audit.service.AuditLogService;
 import com.braify.feature.esign.exception.SigningLinkException;
 import com.braify.feature.quota.exception.QuotaExceededException;
+import com.braify.feature.support.service.ErrorReporter;
 import com.braify.security.UserDetailsImpl;
 import jakarta.validation.ConstraintViolationException;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +40,8 @@ import java.util.stream.Collectors;
  *
  * <p>Logging policy:
  * <ul>
- *   <li>5xx errors (RuntimeException without "not found", generic Exception) → {@code log.error} with stack trace</li>
+ *   <li>5xx errors (RuntimeException without "not found", generic Exception) → {@code log.error} with stack trace,
+ *       an automatic support ticket ({@link ErrorReporter}) and a reference code in the response</li>
  *   <li>4xx errors (quota, access denied, not found) → {@code log.warn} without stack trace</li>
  *   <li>NoHandlerFoundException → {@code log.debug} (normal miss on unknown routes)</li>
  * </ul>
@@ -50,6 +52,10 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     private final AuditLogService auditLogService;
+    private final ErrorReporter errorReporter;
+
+    /** Shown instead of internal exception text (NPEs, driver errors, …). */
+    static final String GENERIC_MESSAGE = "Something went wrong on our side. Our team has been notified.";
 
     /** Bean Validation failure on @RequestBody — returns field-level errors. */
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -224,8 +230,13 @@ public class GlobalExceptionHandler {
             org.springframework.web.server.ResponseStatusException ex) {
         HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
         if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
-        if (status.is5xxServerError()) log.error("ResponseStatusException {}: {}", status.value(), ex.getReason(), ex);
-        else log.warn("ResponseStatusException {}: {}", status.value(), ex.getReason());
+        if (status.is5xxServerError()) {
+            log.error("ResponseStatusException {}: {}", status.value(), ex.getReason(), ex);
+            // Controllers wrap the real failure as the cause — the ticket groups on that.
+            String reference = errorReporter.reportRequest(ex, status.value());
+            return ResponseEntity.status(status).body(serverErrorBody(status, ex.getReason(), reference));
+        }
+        log.warn("ResponseStatusException {}: {}", status.value(), ex.getReason());
         return ResponseEntity.status(status).body(errorBody(status, ex.getReason()));
     }
 
@@ -290,11 +301,14 @@ public class GlobalExceptionHandler {
 
         if (isNotFound) {
             log.warn("Resource not found: {}", msg);
-        } else {
-            log.error("Unhandled RuntimeException: {}", msg, ex);
+            return ResponseEntity.status(status).body(errorBody(status, msg));
         }
-
-        return ResponseEntity.status(status).body(errorBody(status, msg));
+        log.error("Unhandled RuntimeException: {}", msg, ex);
+        String reference = errorReporter.reportRequest(ex, status.value());
+        // A plain RuntimeException carries a message our own code wrote for the user; anything else
+        // (NullPointerException, driver / library errors) gets the generic text.
+        String shown = ex.getClass() == RuntimeException.class && msg != null && !msg.isBlank() ? msg : GENERIC_MESSAGE;
+        return ResponseEntity.status(status).body(serverErrorBody(status, shown, reference));
     }
 
     /** 404 when Spring MVC finds no matching route (needs spring.mvc.throw-exception-if-no-handler-found=true). */
@@ -309,9 +323,27 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
         log.error("Unexpected error: {}", ex.getMessage(), ex);
+        String reference = errorReporter.reportRequest(ex, HttpStatus.INTERNAL_SERVER_ERROR.value());
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(errorBody(HttpStatus.INTERNAL_SERVER_ERROR,
-                        ex.getMessage() != null ? ex.getMessage() : "Unexpected error"));
+                .body(serverErrorBody(HttpStatus.INTERNAL_SERVER_ERROR, GENERIC_MESSAGE, reference));
+    }
+
+    /**
+     * 5xx body: the message ends with the support reference (so every client — the web app, API
+     * integrations, the signing page — shows it) and the code is also given as {@code reference}.
+     */
+    static Map<String, Object> serverErrorBody(HttpStatus status, String message, String reference) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        String text = message != null && !message.isBlank() ? message : GENERIC_MESSAGE;
+        body.put("status", status.value());
+        if (reference != null) {
+            body.put("message", text + (text.endsWith(".") ? " " : ". ") + "Reference: " + reference);
+            body.put("reference", reference);
+        } else {
+            body.put("message", text);
+        }
+        body.put("timestamp", Instant.now().toString());
+        return body;
     }
 
     private Map<String, Object> errorBody(HttpStatus status, String message) {

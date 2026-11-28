@@ -27,11 +27,13 @@ public class ESignExpiryScheduler {
     private final ESignEvents             esignEvents;
     private final ESignDocumentRepository docRepo;
     private final ESignAuditService       auditService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     @Scheduled(fixedDelay = 3_600_000) // every 1 hour
     public void expireTokensAndDocuments() {
         // Only one node runs this per interval (multi-instance safe).
         schedulerLock.runLocked("esign-expiry", java.time.Duration.ofMinutes(55), () -> {
+          try {
             // 1. Revoke stale JWT records
             int revokedTokens = tokenService.expireStaleTokens();
             if (revokedTokens > 0)
@@ -56,6 +58,10 @@ public class ESignExpiryScheduler {
                 log.info("[ESignExpiry] Document {} marked EXPIRED", doc.getId());
                 esignEvents.expired(doc);
             });
+          } catch (Exception e) {
+            log.error("[ESignExpiry] Expiry run failed: {}", e.getMessage(), e);
+            errorReporter.reportJob("E-sign link expiry", e);
+          }
         });
     }
 }

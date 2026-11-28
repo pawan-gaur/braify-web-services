@@ -67,6 +67,7 @@ public class BulkEmailProcessor {
     private final BulkEmailJobStore            jobStore;
     private final BulkEmailRecipientStore      recipientStore;
     private final BulkEmailRowMigrationService migrationService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
     private final TemplateRepository           pdfTemplateRepo;
     private final com.braify.feature.organization.repository.OrganizationRepository orgRepo;
     private final EmailDispatcher              emailDispatcher;
@@ -108,6 +109,15 @@ public class BulkEmailProcessor {
 
     // ── Entry point ───────────────────────────────────────────────────────────
 
+    /** Organisation of a campaign, for the support ticket (best effort). */
+    private String orgOfJob(String jobId) {
+        try {
+            return jobRepo.findById(jobId).map(BulkEmailJob::getOrgId).orElse(null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     @Async(com.braify.config.AsyncConfig.BULK_EXECUTOR)
     public void processJobAsync(String jobId) {
         if (!running.add(jobId)) {
@@ -118,6 +128,7 @@ public class BulkEmailProcessor {
             process(jobId);
         } catch (Exception e) {
             log.error("BulkEmailJob '{}' processing aborted: {}", jobId, e.getMessage(), e);
+            errorReporter.reportJob("Bulk email campaign", e, orgOfJob(jobId));
         } finally {
             running.remove(jobId);
         }

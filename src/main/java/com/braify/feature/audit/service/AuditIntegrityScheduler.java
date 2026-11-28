@@ -18,6 +18,7 @@ import java.util.Map;
 public class AuditIntegrityScheduler {
 
     private final AuditLogService auditLogService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     /** Runs at 02:30 every day. */
     @Scheduled(cron = "0 30 2 * * *")
@@ -26,11 +27,14 @@ public class AuditIntegrityScheduler {
             Map<String, Object> report = auditLogService.verifyIntegrity(200_000);
             if (Boolean.FALSE.equals(report.get("intact"))) {
                 log.error("AUDIT INTEGRITY ALERT — tamper detected in audit log: {}", report);
+                errorReporter.reportJob("Audit log integrity check", new IllegalStateException(
+                        "Audit log integrity check failed — possible tampering. Broken entries: " + report.get("broken")));
             } else {
                 log.info("Audit integrity check passed: {}", report);
             }
         } catch (Exception e) {
             log.error("Audit integrity check failed to run: {}", e.getMessage(), e);
+            errorReporter.reportJob("Audit log integrity check", e);
         }
     }
 }

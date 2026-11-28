@@ -19,6 +19,7 @@ import org.springframework.stereotype.Component;
 public class BulkEmailMigrationRunner implements ApplicationRunner {
 
     private final BulkEmailRowMigrationService migrationService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     @Value("${bulkemail.migration.enabled:true}")
     private boolean enabled;
@@ -35,6 +36,7 @@ public class BulkEmailMigrationRunner implements ApplicationRunner {
         } catch (Exception e) {
             // Never block startup — each job is still migrated lazily on first access.
             log.error("[BulkEmailMigration] Startup migration run aborted: {}", e.getMessage(), e);
+            errorReporter.reportJob("Bulk email data migration", e);
         }
     }
 }

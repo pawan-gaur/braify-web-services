@@ -37,9 +37,19 @@ public class BulkEmailScheduler {
     private final MongoTemplate       mongoTemplate;
     private final BulkEmailProcessor  bulkEmailProcessor;
     private final com.braify.security.OrgFeatureAccessService orgAccess;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     @Scheduled(fixedDelay = 60_000)   // every minute
     public void dispatchDueScheduled() {
+        try {
+            dispatchDue();
+        } catch (Exception e) {
+            log.error("[BulkEmailScheduler] Dispatch run failed: {}", e.getMessage(), e);
+            errorReporter.reportJob("Bulk email scheduling", e);
+        }
+    }
+
+    private void dispatchDue() {
         Query due = Query.query(Criteria.where("status").is(BulkEmailJob.JobStatus.SCHEDULED)
                 .and("scheduledAt").lte(LocalDateTime.now()));
         due.fields().include("_id", "orgId");
