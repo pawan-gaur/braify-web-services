@@ -288,6 +288,48 @@ public class UserService {
         log.info("User '{}' enabled", id);
     }
 
+    // ── Admin recovery actions ────────────────────────────────────────────────
+
+    /** Lost authenticator + recovery codes: clear 2FA (re-enrol at next sign-in if required) and sign out. */
+    public void resetMfa(String id, AppUser caller) {
+        AppUser user = manageable(id, caller);
+        user.setMfaEnabled(false);
+        user.setMfaSecret(null);
+        user.setMfaPendingSecret(null);
+        user.setMfaRecoveryCodes(new java.util.ArrayList<>());
+        user.setMfaEnrolledAt(null);
+        userRepository.save(user);
+        sessionService.revokeAllForUser(user.getId(), caller);
+        auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.MFA_DISABLED, AuditLog.ResourceType.USER,
+                0, Map.of("by", "admin reset"), caller.getEmail(), user.getOrganizationId());
+    }
+
+    /** Lifts a lockout from too many wrong passwords. */
+    public void unlock(String id, AppUser caller) {
+        AppUser user = manageable(id, caller);
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
+        userRepository.save(user);
+        auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.UPDATED, AuditLog.ResourceType.USER,
+                0, Map.of("action", "unlocked"), caller.getEmail(), user.getOrganizationId());
+    }
+
+    /** Ends all of a user's sessions (lost device, suspected compromise). @return sessions ended */
+    public int signOutEverywhere(String id, AppUser caller) {
+        AppUser user = manageable(id, caller);
+        int n = sessionService.revokeAllForUser(user.getId(), "Signed out by an administrator");
+        auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.SESSION_REVOKED, AuditLog.ResourceType.USER,
+                0, Map.of("sessionsEnded", n), caller.getEmail(), user.getOrganizationId());
+        return n;
+    }
+
+    private AppUser manageable(String id, AppUser caller) {
+        AppUser user = userRepository.findById(id).orElseThrow(() -> new RuntimeException("User not found"));
+        assertSameOrg(caller, user.getOrganizationId());
+        assertCanManage(caller, user);
+        return user;
+    }
+
     /**
      * Which roles a caller may give out (on create or role change). An Org Admin may appoint
      * co-Org Admins; an Admin only Users; a Platform Admin anything.

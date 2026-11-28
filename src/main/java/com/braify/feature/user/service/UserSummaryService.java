@@ -95,6 +95,8 @@ public class UserSummaryService {
                 .mfaEnabled(target.isMfaEnabled())
                 .mfaEnrolledAt(target.getMfaEnrolledAt())
                 .passwordChangedAt(target.getPasswordChangedAt())
+                .lockedUntil(target.getLockedUntil() != null && target.getLockedUntil().isAfter(LocalDateTime.now())
+                        ? target.getLockedUntil() : null)
                 .pdfTemplates(countTemplates(Template.class, uid))
                 .emailTemplates(countTemplates(EmailTemplate.class, uid));
 

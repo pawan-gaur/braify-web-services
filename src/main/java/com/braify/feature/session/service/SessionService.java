@@ -168,6 +168,21 @@ public class SessionService {
         sessionRepository.findByUserIdAndActiveTrue(userId).forEach(s -> doRevoke(s, revoker));
     }
 
+    /** Ends every active session of one user for a system reason (password reset, …). Returns the count. */
+    public int revokeAllForUser(String userId, String reason) {
+        if (userId == null) return 0;
+        List<UserSession> active = sessionRepository.findByUserIdAndActiveTrue(userId);
+        LocalDateTime now = LocalDateTime.now();
+        for (UserSession s : active) {
+            s.setActive(false);
+            s.setRevokedBy("system");
+            s.setRevokedByName(reason);
+            s.setRevokedAt(now);
+        }
+        sessionRepository.saveAll(active);
+        return active.size();
+    }
+
     /** Ends every active session of an organisation (org deactivated / deleted). Returns the count. */
     public int revokeAllForOrg(String orgId, String reason) {
         if (orgId == null) return 0;
