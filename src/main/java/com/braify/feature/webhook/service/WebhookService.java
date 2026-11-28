@@ -60,6 +60,7 @@ public class WebhookService {
     private final WebhookDeliveryRepository deliveryRepository;
     private final OrganizationRepository    orgRepository;
     private final PlanAccessService         planAccessService;
+    private final com.braify.security.OrgFeatureAccessService orgAccess;
     private final EncryptionService         encryptionService;
     private final MongoTemplate             mongoTemplate;
     private final com.braify.feature.notification.service.NotificationService notificationService;
@@ -174,6 +175,7 @@ public class WebhookService {
 
     private void fanOut(PlatformEvent event) {
         if (PlatformEventTypes.PING.equals(event.type())) return;
+        if (!orgAccess.orgUsable(event.orgId())) return;   // org deactivated / deleted
         List<WebhookEndpoint> endpoints = endpointRepository.findByOrgIdAndActiveTrue(event.orgId());
         if (endpoints.isEmpty()) return;
         // Downgraded to Free (and not grandfathered) → stop delivering.

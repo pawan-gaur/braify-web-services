@@ -11,6 +11,8 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI;
@@ -52,6 +54,7 @@ public class ESignPdfService {
                                   String creatorName,
                                   String creatorEmail) throws IOException {
         try (PDDocument pdf = PDDocument.load(new ByteArrayInputStream(sourcePdf))) {
+            FONTS.set(new Fonts(pdf));
             // Some uploaded PDFs (e.g. bank / institution forms) carry a permissions / owner-password
             // encryption dictionary. They open fine (empty user password) and render in the browser,
             // but PDFBox refuses to SAVE a modified copy while an encryption dictionary is present
@@ -108,6 +111,8 @@ public class ESignPdfService {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             pdf.save(out);
             return out.toByteArray();
+        } finally {
+            FONTS.remove();
         }
     }
 
@@ -157,9 +162,10 @@ public class ESignPdfService {
                 String text = type == ESignSignatureField.FieldType.DATE
                         ? formatDateDmy(field.getValue()) : field.getValue();
                 cs.beginText();
-                cs.setFont(PDType1Font.HELVETICA, fontPt);
+                PDFont tf = fonts().pick(PDType1Font.HELVETICA, text);
+                cs.setFont(tf, fontPt);
                 cs.newLineAtOffset(x + 2, Math.max(y + 1, baseline));
-                cs.showText(text == null ? "" : text);
+                cs.showText(fonts().clean(tf, text));
                 cs.endText();
 
             } else {
@@ -249,10 +255,11 @@ public class ESignPdfService {
         float size = 7f;
         while (size > 5f && textWidth(PDType1Font.HELVETICA, size, text) > width) size -= 0.5f;
         String line = ellipsize(PDType1Font.HELVETICA, size, text, width);   // last-resort trim at min size
+        PDFont f = fonts().pick(PDType1Font.HELVETICA, line);
         cs.beginText();
-        cs.setFont(PDType1Font.HELVETICA, size);
+        cs.setFont(f, size);
         cs.newLineAtOffset(x, y);
-        cs.showText(line);
+        cs.showText(fonts().clean(f, line));
         cs.endText();
         return y - (size + 1.5f);
     }
@@ -540,10 +547,12 @@ public class ESignPdfService {
     // ── PDF text helpers ──────────────────────────────────────────────────────
 
     private void drawText(PDPageContentStream cs, PDType1Font font, float size, float x, float y, String text) throws IOException {
+        String t = safe(text);
+        PDFont f = fonts().pick(font, t);
         cs.beginText();
-        cs.setFont(font, size);
+        cs.setFont(f, size);
         cs.newLineAtOffset(x, y);
-        cs.showText(safe(text));
+        cs.showText(fonts().clean(f, t));
         cs.endText();
     }
 
@@ -563,10 +572,11 @@ public class ESignPdfService {
     private float drawWrapped(PDPageContentStream cs, PDType1Font font, float size,
                               float x, float y, float maxW, String text, float leading) throws IOException {
         for (String line : wrap(font, size, safe(text), maxW)) {
+            PDFont f = fonts().pick(font, line);
             cs.beginText();
-            cs.setFont(font, size);
+            cs.setFont(f, size);
             cs.newLineAtOffset(x, y);
-            cs.showText(line);
+            cs.showText(fonts().clean(f, line));
             cs.endText();
             y -= leading;
         }
@@ -601,12 +611,73 @@ public class ESignPdfService {
     }
 
     private float textWidth(PDType1Font font, float size, String s) throws IOException {
-        return font.getStringWidth(s) / 1000 * size;
+        PDFont f = fonts().pick(font, s);
+        return f.getStringWidth(fonts().clean(f, s)) / 1000 * size;
     }
 
-    /** Keeps only WinAnsi-safe printable ASCII so PDFBox's standard font never fails on a glyph. */
-    private String safe(String s) {
-        return s == null ? "" : s.replaceAll("[^\\x20-\\x7E]", "?");
+    /**
+     * Control characters become spaces. Everything else is kept (names like "José", "Łukasz",
+     * "Иван") — {@link Fonts} picks a font that can draw it and replaces only what no font can.
+     */
+    private static String safe(String s) {
+        return s == null ? "" : s.replaceAll("\\p{Cntrl}", " ");
+    }
+
+    // ── Fonts: Helvetica when it can, an embedded Unicode font when it can't ─────
+
+    /** Per-document fonts for the stamping currently running on this thread. */
+    private static final ThreadLocal<Fonts> FONTS = new ThreadLocal<>();
+
+    private static Fonts fonts() {
+        Fonts f = FONTS.get();
+        return f != null ? f : Fonts.STANDARD_ONLY;
+    }
+
+    /**
+     * The standard PDF fonts only cover WinAnsi; PDFBox throws on anything else ("ő", Cyrillic,
+     * Greek…), which used to fail finalization permanently. Text the standard font can't encode is
+     * drawn with Liberation Sans (shipped inside PDFBox, embedded as a subset), and any character
+     * neither font has becomes "?" — finalization never fails on text.
+     */
+    static final class Fonts {
+        static final String UNICODE_TTF = "/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf";
+        static final Fonts STANDARD_ONLY = new Fonts(null);
+
+        private final PDDocument pdf;
+        private PDFont unicode;
+
+        Fonts(PDDocument pdf) { this.pdf = pdf; }
+
+        PDFont pick(PDFont preferred, String text) throws IOException {
+            if (text == null || canEncode(preferred, text) || pdf == null) return preferred;
+            return unicode();
+        }
+
+        String clean(PDFont font, String text) {
+            if (text == null) return "";
+            if (canEncode(font, text)) return text;
+            StringBuilder sb = new StringBuilder(text.length());
+            text.codePoints().forEach(cp -> {
+                String ch = new String(Character.toChars(cp));
+                sb.append(canEncode(font, ch) ? ch : "?");
+            });
+            return sb.toString();
+        }
+
+        private PDFont unicode() throws IOException {
+            if (unicode == null) {
+                try (var in = ESignPdfService.class.getResourceAsStream(UNICODE_TTF)) {
+                    if (in == null) throw new IOException("Unicode font not found: " + UNICODE_TTF);
+                    unicode = PDType0Font.load(pdf, in, true);
+                }
+            }
+            return unicode;
+        }
+
+        static boolean canEncode(PDFont font, String text) {
+            try { font.encode(text); return true; }
+            catch (IllegalArgumentException | IOException e) { return false; }
+        }
     }
 
     private String nz(String s, String def) {

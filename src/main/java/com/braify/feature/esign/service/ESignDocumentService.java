@@ -60,6 +60,8 @@ public class ESignDocumentService {
     private final ESignEvents                   esignEvents;
     private final ESignBulkBatchRepository      batchRepo;
     private final ESignSignatureFieldRepository fieldRepo;
+    private final com.braify.security.OrgFeatureAccessService orgAccess;
+    private final ESignDocUpdates docUpdates;
     private final TemplateRepository            templateRepo;
     private final com.braify.feature.pdf.service.PdfGenerationService pdfGenerationService;
     private final ESignTokenService             tokenService;
@@ -203,7 +205,33 @@ public class ESignDocumentService {
                 0, Map.of("sourceType", doc.getSourceType().name()),
                 principal.getUsername(), principal.getOrgId());
 
+        // Field placements sent with the request (bulk rows always carry them).
+        if (req.getFields() != null && !req.getFields().isEmpty()) {
+            return saveFields(doc.getId(), req.getFields(), principal, ip, ua);
+        }
         return DocumentResponse.from(doc, List.of(), false);
+    }
+
+    /**
+     * Renders a PDF template with {@code data} and stores it as an e-sign source file, returning its
+     * id (bulk e-sign: one call per row, then the row's sourceFileId). The PDF never round-trips
+     * through the browser and carries no "PREVIEW" mark; it counts once, when the document is sent.
+     */
+    public String renderTemplateSource(String templateId, Map<String, Object> data, UserDetailsImpl principal) {
+        if (templateId == null || templateId.isBlank()) throw new IllegalArgumentException("templateId is required");
+        boolean platformAdmin = principal.getAppUser().getRole() == AppUser.Role.PLATFORM_ADMIN;
+        Template tpl = (platformAdmin
+                ? templateRepo.findByIdAndDeletedFalse(templateId)
+                : templateRepo.findByIdAndOrganizationIdAndDeletedFalse(templateId, principal.getOrgId()))
+                .orElseThrow(() -> new IllegalArgumentException("Template not found: " + templateId));
+        byte[] pdf;
+        try {
+            pdf = pdfGenerationService.preview(tpl, data != null ? data : Map.of(), null);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not render template '" + tpl.getName() + "': " + e.getMessage(), e);
+        }
+        return storageService.store(principal.getOrgId(), com.braify.feature.storage.model.StoragePurpose.ESIGN_SOURCE,
+                pdf, tpl.getName() + ".pdf", "application/pdf", principal.getId()).getId();
     }
 
     // ── Bulk Create + Send ───────────────────────────────────────────────────
@@ -294,7 +322,7 @@ public class ESignDocumentService {
 
             // ── 3. Send document ───────────────────────────────────────────
             try {
-                sendDocument(docId, item.getTokenValidDays(), principal, ip, ua);
+                DocumentResponse sentDoc = sendDocument(docId, item.getTokenValidDays(), principal, ip, ua);
                 sent++;
                 results.add(BulkDocumentResult.builder()
                         .rowIndex(i)
@@ -303,6 +331,7 @@ public class ESignDocumentService {
                         .success(true)
                         .documentId(docId)
                         .status("PENDING")
+                        .error(sentDoc.getSendWarning())   // sent, but an invitation email failed
                         .build());
             } catch (Exception e) {
                 // Document was created (DRAFT) but send failed — record docId so
@@ -365,6 +394,17 @@ public class ESignDocumentService {
                     "This document can no longer be edited (status: " + doc.getStatus() + ").");
         }
 
+        // Fields are replaced wholesale (new ids). Once a signer has started filling them in, that
+        // would silently wipe their entries mid-signing — refuse instead.
+        if (doc.getStatus() != ESignDocument.Status.DRAFT
+                && fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId).stream().anyMatch(f ->
+                        f.getFilledBy() != ESignSignatureField.FilledBy.CREATOR
+                        && f.getValue() != null && !f.getValue().isBlank())) {
+            throw new IllegalStateException(
+                    "A signer has already started filling in this document, so its fields can't be changed. "
+                    + "Cancel it and send a corrected copy instead.");
+        }
+
         // Default unassigned fields to the first/only signatory.
         List<ESignDocument.Signatory> sigs = doc.getSignatories();
         String defaultSignatoryId = (sigs != null && !sigs.isEmpty()) ? sigs.get(0).getId() : null;
@@ -420,20 +460,66 @@ public class ESignDocumentService {
 
     // ── Send to client ──────────────────────────────────────────────────────
 
+    /**
+     * A document may only be sent when it has at least one Signature field for a signer and
+     * every signatory has at least one field of their own (unassigned signer fields belong to
+     * the first signatory, as at signing time). Otherwise signers could "complete" it with one
+     * click and nothing would be stamped on the PDF.
+     */
+    static void assertSignable(ESignDocument doc, List<ESignSignatureField> fields) {
+        List<ESignSignatureField> signerFields = fields.stream()
+                .filter(f -> f.getFilledBy() != ESignSignatureField.FilledBy.CREATOR)
+                .toList();
+        if (signerFields.stream().noneMatch(f -> f.getFieldType() == ESignSignatureField.FieldType.SIGNATURE)) {
+            throw new IllegalArgumentException("Add at least one Signature field for a signer before sending.");
+        }
+        List<ESignDocument.Signatory> sigs = doc.getSignatories();
+        if (sigs == null || sigs.isEmpty()) return;
+        String firstId = sigs.get(0).getId();
+        for (ESignDocument.Signatory s : sigs) {
+            boolean hasField = signerFields.stream().anyMatch(f ->
+                    java.util.Objects.equals(s.getId(), f.getSignatoryId() != null ? f.getSignatoryId() : firstId));
+            if (!hasField) {
+                String who = s.getName() != null && !s.getName().isBlank() ? s.getName() : s.getEmail();
+                throw new IllegalArgumentException(who + " has no fields to sign. Assign at least one field to every signer.");
+            }
+        }
+    }
+
     public DocumentResponse sendDocument(String docId,
                                          int tokenValidDays,
                                          UserDetailsImpl principal,
                                          String ip, String ua) {
         ESignDocument doc = getAccessibleDoc(docId, principal);
 
-        if (doc.getStatus() == ESignDocument.Status.COMPLETED ||
-            doc.getStatus() == ESignDocument.Status.CANCELLED) {
-            throw new IllegalStateException("Document is already " + doc.getStatus());
+        // Sending is a one-time step: a document that's already out uses Resend (which doesn't
+        // charge quota). Before, a second Send — e.g. after an email-delivery error — charged again.
+        if (doc.getStatus() != ESignDocument.Status.DRAFT) {
+            throw new IllegalStateException(doc.getStatus() == ESignDocument.Status.COMPLETED
+                    || doc.getStatus() == ESignDocument.Status.CANCELLED
+                    ? "Document is already " + doc.getStatus()
+                    : "This document has already been sent — use Resend to email the signing links again.");
+        }
+
+        // Nothing to sign → nothing to send (checked before any quota is charged).
+        assertSignable(doc, fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId));
+
+        // Claim the send atomically (a double-click can't send — or charge — twice).
+        if (mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(docId).and("status").is(ESignDocument.Status.DRAFT)),
+                new org.springframework.data.mongodb.core.query.Update().set("status", ESignDocument.Status.PENDING),
+                ESignDocument.class).getModifiedCount() == 0) {
+            throw new IllegalStateException("This document has already been sent — use Resend to email the signing links again.");
         }
 
         // Enforce monthly e-sign quota before sending (one document = one quota unit,
-        // regardless of how many signatories it has).
-        quotaService.checkAndIncrementEsign(principal.getOrgId());
+        // regardless of how many signatories it has). Refused → back to DRAFT.
+        try {
+            quotaService.checkAndIncrementEsign(principal.getOrgId());
+        } catch (RuntimeException e) {
+            docUpdates.set(docId, Map.of("status", ESignDocument.Status.DRAFT));
+            throw e;
+        }
 
         doc.setStatus(ESignDocument.Status.PENDING);
         doc.setSentAt(java.time.LocalDateTime.now());
@@ -482,17 +568,18 @@ public class ESignDocumentService {
                 0, Map.of("clientEmail", doc.getClientEmail()),
                 principal.getUsername(), principal.getOrgId());
 
+        List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
+        DocumentResponse resp = DocumentResponse.from(doc, fields, false);
         // Surface any invitations the email provider rejected — otherwise a signatory silently
         // never receives their link (commonly an unverified sending domain on the mail provider).
+        // The document IS sent (and charged), so this is a warning on a successful response, not an
+        // error that invites a second Send.
         if (!emailFailures.isEmpty()) {
-            throw new IllegalStateException(
-                    "The document was sent, but the signing invitation could not be emailed to: "
+            resp.setSendWarning("The document was sent, but the signing invitation could not be emailed to: "
                     + String.join(", ", emailFailures)
                     + ". Verify your email sending domain/provider, then use Resend on the document.");
         }
-
-        List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId);
-        return DocumentResponse.from(doc, fields, false);
+        return resp;
     }
 
     /**
@@ -539,8 +626,10 @@ public class ESignDocumentService {
                 .toList();
         boolean first = true;
         List<java.util.function.Supplier<Boolean>> sends = new ArrayList<>();
+        List<ESignDocument.Signatory> issued = new ArrayList<>();
         for (ESignDocument.Signatory s : pending) {
             String token = tokenService.issueSigningToken(doc, s, tokenValidDays);
+            issued.add(s);
             if (s.getInvitedAt() == null) s.setInvitedAt(LocalDateTime.now());
             final ESignDocument sendDoc = doc;
             final boolean includeCc = first;
@@ -549,7 +638,10 @@ public class ESignDocumentService {
             if (doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL) break; // only the active one
         }
         sendFanOut.runAll(sends);   // provider calls concurrently; mutations above stay on this thread
-        doc = docRepo.save(doc);
+        // Targeted writes (a whole-document save could undo a signature landing meanwhile).
+        docUpdates.set(docId, Map.of("sentAt", doc.getSentAt(), "tokenExpiresAt", doc.getTokenExpiresAt()));
+        for (ESignDocument.Signatory s : issued) docUpdates.setSignatoryToken(docId, s);
+        doc = reload(docId);
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -676,7 +768,9 @@ public class ESignDocumentService {
         String token = tokenService.issueSigningToken(doc, target, tokenValidDays);
         if (target.getInvitedAt() == null) target.setInvitedAt(LocalDateTime.now());
         boolean ok = emailService.sendSigningInvitation(doc, target.getName(), target.getEmail(), false, token);
-        doc = docRepo.save(doc);
+        docUpdates.set(docId, Map.of("sentAt", doc.getSentAt(), "tokenExpiresAt", doc.getTokenExpiresAt()));
+        docUpdates.setSignatoryToken(docId, target);
+        doc = reload(docId);
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -716,7 +810,7 @@ public class ESignDocumentService {
                                                 UserDetailsImpl principal, String ip, String ua) {
         ESignDocument doc = getAccessibleDoc(docId, principal);
         doc.setRemindersEnabled(enabled);
-        doc = docRepo.save(doc);
+        docUpdates.set(docId, Map.of("remindersEnabled", enabled));
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -758,8 +852,11 @@ public class ESignDocumentService {
             throw new IllegalStateException(
                     "Everyone still to sign has unsubscribed from reminders for this document.");
 
+        Map<String, Integer> countsBefore = reminderCounts(recipients);
+        Map<String, String> tokensBefore = tokenJtis(recipients);
         int sent = dispatchReminders(doc, recipients);
-        doc = docRepo.save(doc);
+        persistReminders(docId, recipients, countsBefore, tokensBefore);
+        doc = reload(docId);
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -800,6 +897,7 @@ public class ESignDocumentService {
         int totalSent = 0;
         for (ESignDocument doc : candidates) {
             if (!doc.isRemindersEnabled()) continue;
+            if (!orgAccess.orgUsable(doc.getOrgId())) continue;   // org deactivated / deleted
 
             EsignReminderPolicy policy = resolveReminderPolicy(doc.getOrgId());
             if (!policy.isEnabled()) continue;
@@ -808,16 +906,13 @@ public class ESignDocumentService {
                     .filter(s -> reminderDue(doc, s, policy, now))
                     .toList();
             boolean touched = !due.isEmpty();
-            if (touched) totalSent += dispatchReminders(doc, due);
             if (touched) {
-                // Targeted write of the only fields the reminder flow changes (per-signatory
-                // tokenJti / lastReminderAt / reminderCount) + updatedAt, which save() used to bump.
-                mongoTemplate.updateFirst(
-                        Query.query(Criteria.where("_id").is(doc.getId())),
-                        new org.springframework.data.mongodb.core.query.Update()
-                                .set("signatories", doc.getSignatories())
-                                .set("updatedAt", LocalDateTime.now()),
-                        ESignDocument.class);
+                Map<String, Integer> countsBefore = reminderCounts(due);
+                Map<String, String> tokensBefore = tokenJtis(due);
+                totalSent += dispatchReminders(doc, due);
+                // Per-signatory targeted writes. Writing back the whole signatories array (as
+                // before) could undo a signature submitted while the reminders were going out.
+                persistReminders(doc.getId(), due, countsBefore, tokensBefore);
                 auditService.log(doc.getId(), "system",
                         ESignAuditEvent.ActorType.SYSTEM,
                         ESignAuditEvent.EventType.DOCUMENT_SENT, null, null,
@@ -826,6 +921,33 @@ public class ESignDocumentService {
         }
         if (totalSent > 0) log.info("Automatic e-sign reminder sweep sent {} email(s)", totalSent);
         return totalSent;
+    }
+
+    private ESignDocument reload(String docId) {
+        return docRepo.findById(docId).orElseThrow(() -> new RuntimeException("Document not found: " + docId));
+    }
+
+    private static Map<String, Integer> reminderCounts(List<ESignDocument.Signatory> sigs) {
+        Map<String, Integer> m = new java.util.HashMap<>();
+        for (ESignDocument.Signatory x : sigs) m.put(x.getId(), x.getReminderCount());
+        return m;
+    }
+
+    private static Map<String, String> tokenJtis(List<ESignDocument.Signatory> sigs) {
+        Map<String, String> m = new java.util.HashMap<>();
+        for (ESignDocument.Signatory x : sigs) m.put(x.getId(), x.getTokenJti());
+        return m;
+    }
+
+    /** Saves what a reminder run changed on each signatory: the reminder (if sent) and a re-issued token. */
+    private void persistReminders(String docId, List<ESignDocument.Signatory> sigs,
+                                  Map<String, Integer> countsBefore, Map<String, String> tokensBefore) {
+        for (ESignDocument.Signatory x : sigs) {
+            if (x.getId() == null) continue;   // legacy single-signer document
+            boolean reminded = x.getReminderCount() > countsBefore.getOrDefault(x.getId(), 0);
+            if (reminded) docUpdates.recordReminder(docId, x);
+            else if (!java.util.Objects.equals(x.getTokenJti(), tokensBefore.get(x.getId()))) docUpdates.setSignatoryToken(docId, x);
+        }
     }
 
     /** Signatories who have not yet signed (SEQUENTIAL mode limits this to the current turn-holder). */

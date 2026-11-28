@@ -30,6 +30,7 @@ import java.util.Map;
 public class EmailTemplateController {
 
     private final EmailTemplateService        emailTemplateService;
+    private final com.braify.feature.internaltemplate.InternalEmailTemplateSeeder internalTemplateSeeder;
     private final EmailTemplateVersionService versionService;
 
     private AppUser getUser(Authentication auth) {
@@ -105,6 +106,16 @@ public class EmailTemplateController {
         String name = body != null ? body.get("name") : null;
         log.info("POST /api/email-templates/{}/clone by '{}'", id, getUser(auth).getEmail());
         return ResponseEntity.ok(emailTemplateService.clone(id, code, name, getUser(auth)));
+    }
+
+    @Operation(summary = "Reset a system email template to its built-in default (Platform Admin)")
+    @PostMapping("/{id}/reset-default")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('PLATFORM_ADMIN')")
+    public ResponseEntity<EmailTemplate> resetDefault(@PathVariable String id, Authentication auth) {
+        EmailTemplate t = emailTemplateService.findById(id, getUser(auth));
+        if (t.getType() != com.braify.shared.TemplateType.INTERNAL)
+            throw new IllegalArgumentException("Only system templates have a built-in default.");
+        return ResponseEntity.ok(internalTemplateSeeder.resetToSeed(t));
     }
 
     @Operation(summary = "Soft-delete email template",

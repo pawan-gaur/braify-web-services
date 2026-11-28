@@ -165,6 +165,12 @@ public class StripeClient {
         return send(base(path).GET().build(), path);
     }
 
+    /** Cancels a subscription immediately (org deleted). */
+    public JsonNode cancelSubscription(String subscriptionId) {
+        String path = "subscriptions/" + URLEncoder.encode(subscriptionId, StandardCharsets.UTF_8);
+        return send(base(path).DELETE().build(), path);
+    }
+
     private HttpRequest.Builder base(String path) {
         if (!isConfigured()) throw new IllegalStateException("Billing is not configured (stripe.secret-key).");
         return HttpRequest.newBuilder(URI.create(API + path))

@@ -294,12 +294,14 @@ public class OrgApiKeyService {
         return copyOf(cached);
     }
 
-    /** Org active flag only (projection) — null when the org does not exist. */
+    /** Org usable (active and not deleted) — null when the org does not exist. */
     private Boolean loadOrgActive(String orgId) {
         Query q = Query.query(Criteria.where("_id").is(orgId));
-        q.fields().include("active");
-        Organization org = mongoTemplate.findOne(q, Organization.class);
-        return org != null ? org.isActive() : null;
+        q.fields().include("active", "deleted");
+        org.bson.Document raw = mongoTemplate.findOne(q, org.bson.Document.class,
+                mongoTemplate.getCollectionName(Organization.class));
+        if (raw == null) return null;
+        return !Boolean.FALSE.equals(raw.get("active")) && !Boolean.TRUE.equals(raw.get("deleted"));
     }
 
     private static OrgApiKey copyOf(OrgApiKey src) {

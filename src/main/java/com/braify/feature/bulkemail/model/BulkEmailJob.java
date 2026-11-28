@@ -57,6 +57,7 @@ public class BulkEmailJob {
     @Indexed private String createdBy;   // userId
     @Indexed private String orgId;
     private String orgName;              // display name used as email "From:" sender
+    private String fromName;             // the email template's "From name" (wins over orgName when set)
     private String label;
 
     /* ── Email template (cached at creation time) ───────────────────────── */

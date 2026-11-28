@@ -53,6 +53,7 @@ public class ExternalApiController {
     private final EmailDispatcher         emailDispatcher;
     private final com.braify.feature.emaillog.service.EmailLogService emailLogService;
     private final com.braify.feature.esign.repository.ESignDocumentRepository esignDocumentRepository;
+    private final com.braify.feature.email.service.EmailTemplateService emailTemplateService;
 
     // ── Principal helper ──────────────────────────────────────────────────────
 
@@ -179,6 +180,9 @@ public class ExternalApiController {
                         ? template.getSubject()
                         : "Message from " + (template.getFromName() != null ? template.getFromName() : "Braify");
 
+        // Same rendering as in-app sends: inlined CSS + the org's global placeholders.
+        var rendered = emailTemplateService.renderForSend(template, orgId, data);
+
         try {
             var resendResponse = emailLogService.recorded(
                     com.braify.feature.emaillog.model.EmailLog.builder()
@@ -191,7 +195,8 @@ public class ExternalApiController {
                             .relatedId(template.getId())
                             .build(),
                     () -> emailDispatcher.sendHtmlEmail(
-                            orgId, to, resolvedSubject, template.getHtmlContent(), data));
+                            orgId, to, resolvedSubject, rendered.html(), rendered.placeholders(),
+                            com.braify.feature.email.service.EmailTemplateService.senderName(template)));
 
             return ResponseEntity.ok(Map.of(
                     "success",   true,

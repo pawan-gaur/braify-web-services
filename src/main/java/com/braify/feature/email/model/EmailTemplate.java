@@ -55,6 +55,17 @@ public class EmailTemplate {
     /** "From" display name (e.g. "Eden Care Medical") */
     private String fromName;
 
+    /** Library grouping shown as the list's category tabs (e.g. Transactional, Marketing). */
+    private String category;
+    /** Comma-separated tags, as the builder edits them. */
+    private String tags;
+
+    /**
+     * INTERNAL (system) templates only: edited by a Platform Admin, so the startup seeder keeps it
+     * instead of re-syncing it from code. "Reset to default" clears it.
+     */
+    private boolean customized;
+
     // ── Content (from GrapesJS) ───────────────────────────────────────────────
     private String htmlContent;
     private String cssContent;

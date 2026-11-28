@@ -38,6 +38,7 @@ public class ProfileController {
     private final com.braify.feature.auth.service.PasswordPolicyService passwordPolicyService;
     private final com.braify.feature.platform.service.PlatformSettingsService platformSettingsService;
     private final com.braify.feature.session.repository.UserSessionRepository sessionRepository;
+    private final com.braify.feature.session.service.SessionService sessionService;
 
     private AppUser me(Authentication auth) {
         return ((UserDetailsImpl) auth.getPrincipal()).getAppUser();
@@ -59,7 +60,7 @@ public class ProfileController {
         // Platform access policy: block self-editing when disabled (Platform Admins exempt).
         if (!platformSettingsService.getSettings().getAccess().isAllowProfileSelfEdit()
                 && me(auth).getRole() != AppUser.Role.PLATFORM_ADMIN) {
-            throw new RuntimeException("Profile editing has been disabled by your administrator.");
+            throw new org.springframework.security.access.AccessDeniedException("Profile editing has been disabled by your administrator.");
         }
 
         AppUser user = userRepository.findById(me(auth).getId())
@@ -124,10 +125,13 @@ public class ProfileController {
         }
         userRepository.save(user);
 
+        // Sign out every other session (keeps the one that just changed the password).
+        int ended = sessionService.revokeAllMyOtherSessions(user, jti instanceof String j2 ? j2 : null);
+
         auditLogService.log(
                 user.getId(), user.getEmail(),
                 AuditLog.Action.PASSWORD_CHANGED, AuditLog.ResourceType.USER,
-                0, null, user.getEmail());
+                0, Map.of("otherSessionsEnded", ended), user.getEmail());
 
         log.info("Password changed for user '{}'", user.getEmail());
         return ResponseEntity.ok(Map.of("message", "Password changed successfully"));

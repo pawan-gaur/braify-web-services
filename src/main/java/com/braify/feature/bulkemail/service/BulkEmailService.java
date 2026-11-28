@@ -64,6 +64,7 @@ public class BulkEmailService {
     private final EmailTemplateRepository      emailTemplateRepo;
     private final OrganizationRepository       orgRepo;
     private final TemplateRepository           pdfTemplateRepo;
+    private final com.braify.feature.quota.service.QuotaService quotaService;
     private final CssInliner                   cssInliner;
     private final AuditLogService              auditLogService;
     private final MongoTemplate                mongoTemplate;
@@ -212,7 +213,9 @@ public class BulkEmailService {
         if (attType == BulkEmailJob.AttachmentType.PDF_TEMPLATE) {
             if (req.getPdfTemplateId() == null || req.getPdfTemplateId().isBlank())
                 throw new IllegalArgumentException("PDF template ID is required for PDF_TEMPLATE attachment type");
-            pdfTemplateName = pdfTemplateRepo.findById(req.getPdfTemplateId())
+            // The org's own, non-deleted template only (any id was accepted before, so a job could
+            // render another tenant's template and charge their quota).
+            pdfTemplateName = pdfTemplateRepo.findByIdAndOrganizationIdAndDeletedFalse(req.getPdfTemplateId(), principal.getOrgId())
                     .map(t -> t.getName())
                     .orElseThrow(() -> new IllegalArgumentException("PDF template not found: " + req.getPdfTemplateId()));
         }
@@ -242,6 +245,12 @@ public class BulkEmailService {
                 ? req.getLabel()
                 : emailTemplate.getName() + " — " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd MMM HH:mm"));
 
+        // One PDF per recipient counts against the monthly document limit: check it all up front
+        // (running out mid-campaign used to fail every remaining recipient one by one).
+        if (attType == BulkEmailJob.AttachmentType.PDF_TEMPLATE) {
+            quotaService.checkEsignBulkCapacity(principal.getOrgId(), recipients.size());
+        }
+
         BulkEmailJob job = BulkEmailJob.builder()
                 .id(jobId)
                 .schemaVersion(BulkEmailJob.SCHEMA_VERSION)
@@ -253,8 +262,10 @@ public class BulkEmailService {
                 .emailTemplateId(req.getEmailTemplateId())
                 .emailTemplateName(emailTemplate.getName())
                 .emailTemplateSubject(emailTemplate.getSubject())
-                .emailTemplateHtml(cssInliner.inline(
-                        emailTemplate.getHtmlContent(), emailTemplate.getCssContent()))
+                .emailTemplateHtml(com.braify.feature.email.service.EmailTemplateService.withPreheader(
+                        cssInliner.inline(emailTemplate.getHtmlContent(), emailTemplate.getCssContent()),
+                        emailTemplate.getPreviewText()))
+                .fromName(com.braify.feature.email.service.EmailTemplateService.senderName(emailTemplate))
                 .emailColumn(req.getEmailColumn())
                 .nameColumn(req.getNameColumn())
                 .columnMapping(req.getColumnMapping())
@@ -727,6 +738,7 @@ public class BulkEmailService {
                     .createdAt(LocalDateTime.now())
                     .orgId(src.getOrgId())
                     .orgName(src.getOrgName())
+                    .fromName(src.getFromName())
                     .label(label != null && !label.isBlank() ? label : defaultLabel)
                     .emailTemplateId(src.getEmailTemplateId())
                     .emailTemplateName(src.getEmailTemplateName())

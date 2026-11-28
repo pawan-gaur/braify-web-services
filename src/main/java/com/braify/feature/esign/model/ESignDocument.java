@@ -234,6 +234,8 @@ public class ESignDocument {
         private long          fileSize;     // bytes
         private LocalDateTime uploadedAt;
         private String        uploadedFromIp;
+        private String        uploadedByEmail;   // the signer whose link uploaded it
+        private String        signatoryId;       // that signer's Signatory.id (null on legacy docs)
     }
 
     /* ── Completion-notification sub-document ────────────────────────────── */

@@ -68,6 +68,7 @@ public class BulkEmailProcessor {
     private final BulkEmailRecipientStore      recipientStore;
     private final BulkEmailRowMigrationService migrationService;
     private final TemplateRepository           pdfTemplateRepo;
+    private final com.braify.feature.organization.repository.OrganizationRepository orgRepo;
     private final EmailDispatcher              emailDispatcher;
     private final EmailLogService              emailLogService;
     private final EmailTrackingService         emailTrackingService;
@@ -153,7 +154,8 @@ public class BulkEmailProcessor {
         // Pre-load the PDF template once (shared read-only across workers).
         Template pdfTemplate = null;
         if (job.getAttachmentType() == BulkEmailJob.AttachmentType.PDF_TEMPLATE) {
-            pdfTemplate = pdfTemplateRepo.findById(job.getPdfTemplateId()).orElse(null);
+            // Same org, not deleted — re-checked at run time (the template may have been deleted since).
+            pdfTemplate = pdfTemplateRepo.findByIdAndOrganizationIdAndDeletedFalse(job.getPdfTemplateId(), job.getOrgId()).orElse(null);
             if (pdfTemplate == null) {
                 log.error("PDF template {} not found — failing job {}", job.getPdfTemplateId(), jobId);
                 recipientStore.failAllPending(jobId, "PDF template not found");
@@ -163,6 +165,9 @@ public class BulkEmailProcessor {
         }
 
         final Template            finalPdfTemplate = pdfTemplate;
+        // Attached PDFs carry the sending org's branding, like PDFs generated anywhere else.
+        final com.braify.feature.branding.model.OrgBranding jobBranding = pdfTemplate == null ? null
+                : orgRepo.findById(job.getOrgId()).map(com.braify.feature.organization.model.Organization::getBranding).orElse(null);
         final Map<String, Object> jobGlobals       = globalPlaceholderService.resolveForOrg(job.getOrgId());
         final AtomicBoolean       cancelled        = new AtomicBoolean(false);
         final AtomicInteger       done             = new AtomicInteger();
@@ -185,7 +190,7 @@ public class BulkEmailProcessor {
                     List<Future<?>> futures = new ArrayList<>(page.size());
                     for (BulkEmailRecipient r : page) {
                         futures.add(pool.submit(() ->
-                                sendOne(job, r, finalPdfTemplate, jobGlobals, cancelled, done)));
+                                sendOne(job, r, finalPdfTemplate, jobBranding, jobGlobals, cancelled, done)));
                     }
                     for (Future<?> f : futures) {
                         try {
@@ -264,6 +269,7 @@ public class BulkEmailProcessor {
     private void sendOne(BulkEmailJob job,
                          BulkEmailRecipient r,
                          Template pdfTemplate,
+                         com.braify.feature.branding.model.OrgBranding branding,
                          Map<String, Object> jobGlobals,
                          AtomicBoolean cancelled,
                          AtomicInteger done) {
@@ -307,7 +313,7 @@ public class BulkEmailProcessor {
                     }
                     String pdfName = sanitize(job.getPdfTemplateName() != null
                             ? job.getPdfTemplateName() : "document") + ".pdf";
-                    attachments.put(pdfName, pdfGenerationService.generate(pdfTemplate, pdfData));
+                    attachments.put(pdfName, pdfGenerationService.generate(pdfTemplate, pdfData, branding, job.getOrgId()));
                 }
                 case EXTERNAL_API -> attachments.put("attachment.pdf", fetchExternalPdf(job, data));
                 case EXCEL_SHEET -> attachments.put(detailFileName(job, data), generateDetailExcel(job, data));
@@ -330,8 +336,8 @@ public class BulkEmailProcessor {
             }
 
             // 5. Send — open pixel / tracked links / unsubscribe injected on the final HTML.
-            String senderName = (job.getOrgName() != null && !job.getOrgName().isBlank())
-                    ? job.getOrgName() : job.getEmailTemplateName();
+            String senderName = job.getFromName() != null && !job.getFromName().isBlank() ? job.getFromName()
+                    : (job.getOrgName() != null && !job.getOrgName().isBlank()) ? job.getOrgName() : job.getEmailTemplateName();
             String trackingId = r.getTrackingId();
             java.util.function.UnaryOperator<String> tracking =
                     (trackingId != null && !trackingId.isBlank())

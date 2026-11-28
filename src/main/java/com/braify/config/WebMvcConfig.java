@@ -11,9 +11,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebMvcConfig implements WebMvcConfigurer {
 
     private final FeatureAccessInterceptor featureAccessInterceptor;
+    private final com.braify.security.SetupRequiredInterceptor setupRequiredInterceptor;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(setupRequiredInterceptor).addPathPatterns("/api/**");
         registry.addInterceptor(featureAccessInterceptor).addPathPatterns("/api/**");
     }
 }

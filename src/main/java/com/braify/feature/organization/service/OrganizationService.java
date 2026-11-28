@@ -27,6 +27,8 @@ public class OrganizationService {
     private final OrganizationRepository orgRepository;
     private final AuditLogService        auditLogService;
     private final QuotaService           quotaService;
+    private final com.braify.feature.session.service.SessionService sessionService;
+    private final com.braify.feature.billing.service.BillingService billingService;
 
     // ── CRUD ──────────────────────────────────────────────────────────────────
 
@@ -72,7 +74,7 @@ public class OrganizationService {
      */
     public Organization create(OrganizationRequest req, String performedBy, String createdById) {
         if (orgRepository.existsByCode(req.getCode())) {
-            throw new RuntimeException("Code already taken: " + req.getCode());
+            throw new IllegalStateException("Code already taken: " + req.getCode());
         }
         Organization org = Organization.builder()
                 .name(req.getName())
@@ -132,19 +134,35 @@ public class OrganizationService {
         if (req.getFeatures() != null) {
             org.setFeatures(Feature.sanitise(req.getFeatures()));
         }
+        // Suspend / reactivate (the toggle used to be dropped). Saving evicts the auth caches.
+        boolean suspended = false;
+        Boolean wasActive = org.isActive();
+        if (req.getActive() != null && !req.getActive().equals(wasActive)) {
+            org.setActive(req.getActive());
+            suspended = !req.getActive();
+        }
         Organization saved = orgRepository.save(org);
+        if (suspended) {
+            int ended = sessionService.revokeAllForOrg(saved.getId(), "Organisation deactivated");
+            log.info("Organisation '{}' deactivated — {} session(s) ended", saved.getName(), ended);
+        }
         log.info("Updated organization '{}', features now {}", saved.getName(), saved.getFeatures());
 
         List<String> newFeatures = saved.getFeatures() != null ? saved.getFeatures() : List.of();
         boolean featuresChanged = !oldFeatures.equals(newFeatures);
 
+        Map<String, Object> changes = new java.util.HashMap<>();
+        if (featuresChanged) changes.put("features", Map.of("from", oldFeatures, "to", newFeatures));
+        if (req.getActive() != null && !req.getActive().equals(wasActive))
+            changes.put("active", Map.of("from", wasActive, "to", req.getActive()));
         auditLogService.log(
                 saved.getId(), saved.getName(),
-                AuditLog.Action.UPDATED, AuditLog.ResourceType.ORGANIZATION,
+                req.getActive() != null && !req.getActive().equals(wasActive)
+                        ? (req.getActive() ? AuditLog.Action.ACTIVATED : AuditLog.Action.DEACTIVATED)
+                        : AuditLog.Action.UPDATED,
+                AuditLog.ResourceType.ORGANIZATION,
                 0,
-                featuresChanged
-                        ? Map.of("features", Map.of("from", oldFeatures, "to", newFeatures))
-                        : null,
+                changes.isEmpty() ? null : changes,
                 performedBy,
                 saved.getId());
 
@@ -156,12 +174,20 @@ public class OrganizationService {
         return update(id, req, "system");
     }
 
+    /**
+     * Soft delete that actually takes effect: sign-in, sessions, API keys, webhooks and scheduled
+     * sends stop (all check {@code OrgFeatureAccessService.orgUsable}), and a live Stripe
+     * subscription is cancelled. Data is kept.
+     */
     public void delete(String id) {
         Organization org = findById(id);
+        boolean cancelled = billingService.cancelForDeletedOrg(org);
         org.setDeleted(true);
         org.setDeletedAt(LocalDateTime.now());
         orgRepository.save(org);
-        log.info("Soft-deleted organization '{}'", org.getName());
+        int ended = sessionService.revokeAllForOrg(org.getId(), "Organisation deleted");
+        log.info("Soft-deleted organization '{}' — {} session(s) ended{}", org.getName(), ended,
+                cancelled ? ", Stripe subscription cancelled" : "");
     }
 
     // ── Feature management ────────────────────────────────────────────────────
@@ -240,7 +266,15 @@ public class OrganizationService {
         try {
             newPlan = SubscriptionPlan.valueOf(req.getSubscriptionPlan().toUpperCase());
         } catch (IllegalArgumentException e) {
-            throw new RuntimeException("Unknown subscription plan: " + req.getSubscriptionPlan());
+            throw new IllegalArgumentException("Unknown subscription plan: " + req.getSubscriptionPlan());
+        }
+
+        // A paying Stripe customer: a manual change here would keep charging them and make later
+        // Stripe changes (cancel / downgrade) be ignored. Change or cancel it in Stripe instead.
+        if (com.braify.feature.billing.service.BillingService.hasLiveStripeSubscription(org)) {
+            throw new IllegalStateException("This organisation pays through Stripe (subscription "
+                    + org.getBilling().getSubscriptionId() + "). Change or cancel the plan in the Stripe "
+                    + "dashboard; Braify updates automatically.");
         }
 
         org.setSubscriptionPlan(newPlan);
@@ -284,6 +318,10 @@ public class OrganizationService {
                 .planAssignedAt(org.getPlanAssignedAt())
                 .planAssignedBy(org.getPlanAssignedBy())
                 .planExpiresAt(org.getPlanExpiresAt())
+                .billingManagedBy(org.getBilling() != null && org.getBilling().getManagedBy() != null
+                        ? org.getBilling().getManagedBy().name() : null)
+                .billingStatus(org.getBilling() != null ? org.getBilling().getStatus() : null)
+                .stripeSubscriptionId(org.getBilling() != null ? org.getBilling().getSubscriptionId() : null)
                 .defaultMaxUsers(plan.defaultMaxUsers)
                 .defaultMaxDocsPerMonth(plan.defaultMaxDocsPerMonth)
                 .defaultMaxStorageMb(plan.defaultMaxStorageMb)

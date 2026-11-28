@@ -304,12 +304,24 @@ public class EmailDispatcher {
         return Optional.of(new OutboundEmail.Attachment(fileName, fileBytes));
     }
 
-    private String replacePlaceholders(String template, Map<String, Object> values) {
-        String rendered = Objects.toString(template, "");
-        for (Map.Entry<String, Object> entry : values.entrySet()) {
-            rendered = rendered.replace("{{" + entry.getKey() + "}}", Objects.toString(entry.getValue(), ""));
+    private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile("\\{\\{\\s*([^{}]+?)\\s*}}");
+
+    /**
+     * Fills {@code {{key}}} tokens (spaces inside the braces allowed, as in PDFs). A token with no
+     * value is removed — recipients used to receive "Hi {{first_name}}," whenever a value was
+     * missing; PDFs already render missing values as empty.
+     */
+    static String replacePlaceholders(String template, Map<String, Object> values) {
+        String text = Objects.toString(template, "");
+        if (text.indexOf("{{") < 0) return text;
+        java.util.regex.Matcher m = TOKEN.matcher(text);
+        StringBuilder out = new StringBuilder(text.length());
+        while (m.find()) {
+            Object v = values.get(m.group(1));
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(v == null ? "" : v.toString()));
         }
-        return rendered;
+        m.appendTail(out);
+        return out.toString();
     }
 
     private Map<String, Object> safePlaceholders(Map<String, Object> placeholders) {

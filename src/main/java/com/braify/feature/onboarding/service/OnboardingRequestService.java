@@ -44,19 +44,17 @@ public class OnboardingRequestService implements InternalTemplateProvider {
     private final AuditLogService             auditLogService;
     private final InternalEmailTemplateService internalEmailTemplateService;
     private final EmailBrandVars              emailBrandVars;
-    private final com.braify.feature.platform.service.PlatformSettingsService platformSettingsService;
 
     private static final String PLATFORM_NAME = "Braify";
 
     // ── Submit (public) ───────────────────────────────────────────────────────
 
     public OnboardingRequest submit(OnboardingSubmitRequest dto) {
-        // Platform access policy: block public sign-up requests when disabled.
-        if (!platformSettingsService.getSettings().getAccess().isAllowSelfSignup()) {
-            throw new RuntimeException("Self-signup is currently disabled. Please contact an administrator.");
-        }
+        // A sales / account request is always accepted: it creates nothing until a Platform Admin
+        // approves it. (It used to be blocked by the self-signup setting, which defaults to off,
+        // so every Contact-sales / "Contact us to upgrade" submission failed with a 500.)
         if (requestRepository.existsByApplicantEmail(dto.getApplicantEmail())) {
-            throw new RuntimeException("A request with this email is already on file.");
+            throw new IllegalStateException("A request with this email is already on file — we'll be in touch.");
         }
 
         OnboardingRequest req = OnboardingRequest.builder()
@@ -105,14 +103,14 @@ public class OnboardingRequestService implements InternalTemplateProvider {
         OnboardingRequest req = findById(id);
 
         if (req.getStatus() == OnboardingRequest.Status.APPROVED) {
-            throw new RuntimeException("This request has already been approved.");
+            throw new IllegalStateException("This request has already been approved.");
         }
 
         OnboardingRequest.Status newStatus = switch (review.getAction().toUpperCase()) {
             case "APPROVE"       -> OnboardingRequest.Status.APPROVED;
             case "REJECT"        -> OnboardingRequest.Status.REJECTED;
             case "INFO_REQUIRED" -> OnboardingRequest.Status.INFO_REQUIRED;
-            default -> throw new RuntimeException("Unknown action: " + review.getAction());
+            default -> throw new IllegalArgumentException("Unknown action: " + review.getAction());
         };
 
         req.setStatus(newStatus);
@@ -148,6 +146,13 @@ public class OnboardingRequestService implements InternalTemplateProvider {
     // ── Approval logic ────────────────────────────────────────────────────────
 
     private void approveRequest(OnboardingRequest req, OnboardingReviewRequest review) {
+        // An existing account (e.g. a customer who clicked "Contact us to upgrade") must not get a
+        // new, empty organisation: approval used to create one and then silently skip the user.
+        if (!userRepository.findByEmailIgnoreCase(req.getApplicantEmail().trim()).isEmpty()) {
+            throw new IllegalStateException(req.getApplicantEmail() + " already has a Braify account. "
+                    + "Change their existing organisation's plan instead (Organizations → the org → Subscription), "
+                    + "then reject or close this request.");
+        }
         // 1. Determine features — PA may have adjusted them
         List<String> features = (review.getApprovedFeatures() != null && !review.getApprovedFeatures().isEmpty())
                 ? Feature.sanitise(review.getApprovedFeatures())

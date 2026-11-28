@@ -56,6 +56,18 @@ public class ESignCreatorController {
         return ResponseEntity.ok(doc);
     }
 
+    @PostMapping("/render-source")
+    @Operation(summary = "Render a PDF template into an e-sign source file",
+               description = "Body: { templateId, data }. Returns { fileId } to use as a document's sourceFileId (bulk e-sign).")
+    public ResponseEntity<java.util.Map<String, String>> renderSource(@RequestBody java.util.Map<String, Object> body,
+                                                                      @AuthenticationPrincipal UserDetailsImpl principal) {
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> data = body.get("data") instanceof java.util.Map<?, ?> m
+                ? (java.util.Map<String, Object>) m : java.util.Map.of();
+        String fileId = documentService.renderTemplateSource((String) body.get("templateId"), data, principal);
+        return ResponseEntity.ok(java.util.Map.of("fileId", fileId));
+    }
+
     @Operation(summary = "Bulk create and send e-sign documents",
                description = "Accepts up to 500 document creation requests and processes them sequentially. " +
                              "Each row is independently attempted — a failure on one row does not abort the rest. " +
