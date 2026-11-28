@@ -28,7 +28,8 @@ public class OrgFeatureAccessService {
 
     public static final Duration TTL = Duration.ofSeconds(30);
 
-    record OrgFlags(List<String> features, Map<String, List<String>> featureRoleAccess) {}
+    /** {@code usable} = active and not deleted (a missing {@code active} field counts as active). */
+    record OrgFlags(List<String> features, Map<String, List<String>> featureRoleAccess, boolean usable) {}
 
     private final MongoTemplate mongoTemplate;
     private final TtlCache<String, Optional<OrgFlags>> cache = new TtlCache<>(TTL, 10_000);
@@ -53,17 +54,35 @@ public class OrgFeatureAccessService {
         return cache.get(orgId, this::load).map(f -> f.features().contains(feature)).orElse(false);
     }
 
+    /**
+     * False when the org is deactivated or deleted — its users can't sign in or use the API.
+     * Unknown org → false; no org (Platform Admin) → true.
+     */
+    public boolean orgUsable(String orgId) {
+        if (orgId == null) return true;
+        return cache.get(orgId, this::load).map(OrgFlags::usable).orElse(false);
+    }
+
     public void evict(String orgId) { if (orgId != null) cache.invalidate(orgId); }
 
     public void evictAll() { cache.clear(); }
 
     private Optional<OrgFlags> load(String orgId) {
         Query q = Query.query(Criteria.where("_id").is(orgId));
-        q.fields().include("features", "branding.featureRoleAccess");
-        Organization org = mongoTemplate.findOne(q, Organization.class);
-        if (org == null) return Optional.empty();
+        q.fields().include("features", "branding.featureRoleAccess", "active", "deleted");
+        // Raw document: the lifecycle flags are read as stored, so an org document without an
+        // "active" field is never mistaken for a deactivated one.
+        org.bson.Document raw = mongoTemplate.findOne(q, org.bson.Document.class,
+                mongoTemplate.getCollectionName(Organization.class));
+        if (raw == null) return Optional.empty();
+        Organization org = mongoTemplate.getConverter().read(Organization.class, raw);
         List<String> features = org.getFeatures() != null ? List.copyOf(org.getFeatures()) : List.of();
         Map<String, List<String>> fra = org.getBranding() != null ? org.getBranding().getFeatureRoleAccess() : null;
-        return Optional.of(new OrgFlags(features, fra));
+        return Optional.of(new OrgFlags(features, fra, usable(raw)));
+    }
+
+    /** Active unless explicitly false; usable unless also explicitly deleted. */
+    static boolean usable(org.bson.Document raw) {
+        return !Boolean.FALSE.equals(raw.get("active")) && !Boolean.TRUE.equals(raw.get("deleted"));
     }
 }

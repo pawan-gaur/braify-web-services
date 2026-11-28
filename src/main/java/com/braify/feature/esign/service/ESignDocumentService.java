@@ -60,6 +60,7 @@ public class ESignDocumentService {
     private final ESignEvents                   esignEvents;
     private final ESignBulkBatchRepository      batchRepo;
     private final ESignSignatureFieldRepository fieldRepo;
+    private final com.braify.security.OrgFeatureAccessService orgAccess;
     private final TemplateRepository            templateRepo;
     private final com.braify.feature.pdf.service.PdfGenerationService pdfGenerationService;
     private final ESignTokenService             tokenService;
@@ -833,6 +834,7 @@ public class ESignDocumentService {
         int totalSent = 0;
         for (ESignDocument doc : candidates) {
             if (!doc.isRemindersEnabled()) continue;
+            if (!orgAccess.orgUsable(doc.getOrgId())) continue;   // org deactivated / deleted
 
             EsignReminderPolicy policy = resolveReminderPolicy(doc.getOrgId());
             if (!policy.isEnabled()) continue;

@@ -367,4 +367,27 @@ public class BillingService {
     private static boolean blank(String s) {
         return s == null || s.isBlank();
     }
+
+    /**
+     * Org deleted: stop charging. Cancels a live Stripe subscription immediately; never throws
+     * (a Stripe outage must not block the delete — the failure is logged for follow-up).
+     * @return true when a subscription was cancelled
+     */
+    public boolean cancelForDeletedOrg(com.braify.feature.organization.model.Organization org) {
+        OrgBilling b = org.getBilling();
+        if (b == null || b.getManagedBy() != OrgBilling.ManagedBy.STRIPE
+                || b.getSubscriptionId() == null || !stripe.isConfigured()) return false;
+        try {
+            stripe.cancelSubscription(b.getSubscriptionId());
+            b.setStatus("CANCELED");
+            b.setManagedBy(OrgBilling.ManagedBy.MANUAL);
+            b.setUpdatedAt(java.time.LocalDateTime.now());
+            log.info("Billing: cancelled Stripe subscription {} for deleted org {}", b.getSubscriptionId(), org.getId());
+            return true;
+        } catch (Exception e) {
+            log.error("Billing: could not cancel Stripe subscription {} for deleted org {} — cancel it in Stripe: {}",
+                    b.getSubscriptionId(), org.getId(), e.getMessage());
+            return false;
+        }
+    }
 }

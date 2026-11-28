@@ -36,15 +36,18 @@ public class BulkEmailScheduler {
 
     private final MongoTemplate       mongoTemplate;
     private final BulkEmailProcessor  bulkEmailProcessor;
+    private final com.braify.security.OrgFeatureAccessService orgAccess;
 
     @Scheduled(fixedDelay = 60_000)   // every minute
     public void dispatchDueScheduled() {
         Query due = Query.query(Criteria.where("status").is(BulkEmailJob.JobStatus.SCHEDULED)
                 .and("scheduledAt").lte(LocalDateTime.now()));
-        due.fields().include("_id");
+        due.fields().include("_id", "orgId");
 
         for (BulkEmailJob job : mongoTemplate.find(due, BulkEmailJob.class)) {
             String id = job.getId();
+            // Org deactivated / deleted: leave the job SCHEDULED (it goes out if the org is reactivated).
+            if (!orgAccess.orgUsable(job.getOrgId())) continue;
             // Claim the job: only one flip from SCHEDULED→PENDING succeeds.
             long claimed = mongoTemplate.updateFirst(
                     Query.query(Criteria.where("_id").is(id).and("status").is(BulkEmailJob.JobStatus.SCHEDULED)),
