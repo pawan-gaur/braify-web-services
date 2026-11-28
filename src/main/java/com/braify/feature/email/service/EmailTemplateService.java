@@ -135,6 +135,10 @@ public class EmailTemplateService {
 
         Map<String, Object> changes = buildChanges(existing, incoming);
 
+        // A Platform Admin editing a system template: keep it across deploys (the seeder used to
+        // overwrite every edit on the next restart).
+        if (existing.getType() == com.braify.shared.TemplateType.INTERNAL) existing.setCustomized(true);
+
         existing.setName(incoming.getName());
         existing.setDescription(incoming.getDescription());
         existing.setSubject(incoming.getSubject());

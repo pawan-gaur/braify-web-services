@@ -77,6 +77,8 @@ public class InternalEmailTemplateSeeder implements CommandLineRunner {
                     emailTemplateRepository.save(t);
                     created++;
                     log.info("[InternalTemplate] Seeded '{}' (code={})", seed.name(), seed.code());
+                } else if (existing.isCustomized()) {
+                    log.debug("[InternalTemplate] '{}' (code={}) was customised by a Platform Admin — kept", seed.name(), seed.code());
                 } else {
                     boolean changed =
                             !java.util.Objects.equals(existing.getSubject(),     seed.subjectWithTokens()) ||
@@ -98,5 +100,24 @@ public class InternalEmailTemplateSeeder implements CommandLineRunner {
         if (created == 0 && updated == 0) {
             log.debug("[InternalTemplate] All INTERNAL email templates already up to date");
         }
+    }
+
+    /** "Reset to default": rewrites a system template from its code seed and drops the customisation. */
+    public EmailTemplate resetToSeed(EmailTemplate t) {
+        for (InternalTemplateProvider provider : providers) {
+            for (InternalTemplateSeed seed : provider.internalTemplateSeeds()) {
+                if (seed.code().equals(t.getCode())) {
+                    t.setName(seed.name());
+                    t.setSubject(seed.subjectWithTokens());
+                    t.setHtmlContent(seed.htmlWithTokens());
+                    t.setCssContent(null);
+                    t.setGjsData(null);
+                    t.setPlaceholders(seed.placeholders());
+                    t.setCustomized(false);
+                    return emailTemplateRepository.save(t);
+                }
+            }
+        }
+        throw new IllegalArgumentException("No built-in default exists for template code " + t.getCode());
     }
 }
