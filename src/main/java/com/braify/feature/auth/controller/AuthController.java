@@ -142,6 +142,12 @@ public class AuthController {
      * Step 1: validates the sign-up form and emails a verification code. Public. Unlike login,
      * this tells the user when the email is already registered (409), as sign-up forms do.
      */
+    /** Public: whether instant sign-up is open (the page shows "contact sales" when it isn't). */
+    @GetMapping("/signup/status")
+    public Map<String, Object> signupStatus() {
+        return Map.of("open", signupService.isOpen());
+    }
+
     @PostMapping("/signup/start")
     public ResponseEntity<Map<String, Object>> signupStart(@Valid @RequestBody SignupRequest req,
                                                            HttpServletRequest httpReq) {
