@@ -58,6 +58,7 @@ public class LegacyFileMigration {
 
     private final MongoTemplate  mongo;
     private final StorageService storage;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     private final AtomicReference<Report> last = new AtomicReference<>();
 
@@ -121,6 +122,7 @@ public class LegacyFileMigration {
             pdfTemplateImages(r);
         } catch (Exception e) {
             log.error("Legacy file migration aborted: {}", e.getMessage(), e);
+            errorReporter.reportJob("Legacy file migration", e);
             r.fail("aborted", "-", e);
         } finally {
             r.running = false;

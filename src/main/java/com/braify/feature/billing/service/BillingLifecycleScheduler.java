@@ -13,6 +13,7 @@ public class BillingLifecycleScheduler {
 
     private final BillingService billingService;
     private final com.braify.shared.SchedulerLock schedulerLock;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     @Scheduled(fixedDelayString = "${app.billing.lifecycle-interval-ms:3600000}", initialDelay = 120_000)
     public void run() {
@@ -24,6 +25,7 @@ public class BillingLifecycleScheduler {
                 if (n > 0) log.info("Billing lifecycle: {} organisation(s) moved to Free", n);
             } catch (Exception e) {
                 log.error("Billing lifecycle run failed: {}", e.getMessage(), e);
+                errorReporter.reportJob("Billing lifecycle", e);
             }
         });
     }

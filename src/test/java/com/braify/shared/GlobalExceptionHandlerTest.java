@@ -1,6 +1,7 @@
 package com.braify.shared;
 
 import com.braify.feature.audit.service.AuditLogService;
+import com.braify.feature.support.service.ErrorReporter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -14,7 +15,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -33,14 +37,20 @@ class GlobalExceptionHandlerTest {
         @GetMapping("/t/security")      void h() { throw new SecurityException("not yours"); }
         @PostMapping("/t/json")         Map<String, Object> j(@RequestBody Map<String, Object> body) { return body; }
         @GetMapping("/t/param")         String k(@RequestParam String q) { return q; }
+        @GetMapping("/t/npe")           void l() { throw new NullPointerException("Cannot invoke \"String.length()\" because \"s\" is null"); }
+        @GetMapping("/t/status-500")    void m() { throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "PDF generation failed", new IllegalStateException("x")); }
+        @GetMapping("/t/checked")       void n() throws Exception { throw new java.io.IOException("disk on fire"); }
     }
 
     MockMvc mvc;
+    ErrorReporter reporter;
 
     @BeforeEach
     void setUp() {
+        reporter = mock(ErrorReporter.class);
+        when(reporter.reportRequest(any(), anyInt())).thenReturn("ERR-ABCDEF");
         mvc = MockMvcBuilders.standaloneSetup(new Boom())
-                .setControllerAdvice(new GlobalExceptionHandler(mock(AuditLogService.class)))
+                .setControllerAdvice(new GlobalExceptionHandler(mock(AuditLogService.class), reporter))
                 .defaultRequest(get("/").accept(MediaType.APPLICATION_JSON))   // as the app's axios client sends
                 .build();
     }
@@ -71,4 +81,47 @@ class GlobalExceptionHandlerTest {
         mvc.perform(post("/t/json").contentType(MediaType.TEXT_PLAIN).content("x")).andExpect(status().isUnsupportedMediaType());
     }
     @Test void missingParamIs400() throws Exception { mvc.perform(get("/t/param")).andExpect(status().isBadRequest()); }
+
+    // ── Support tickets: only unexpected (5xx) errors are reported, and the user gets the reference ──
+
+    @Test void runtime500KeepsOwnMessageAndAddsReference() throws Exception {
+        mvc.perform(get("/t/runtime")).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("kaboom. Reference: ERR-ABCDEF"))
+                .andExpect(jsonPath("$.reference").value("ERR-ABCDEF"));
+        verify(reporter).reportRequest(any(RuntimeException.class), eq(500));
+    }
+
+    @Test void internalExceptionTextIsHiddenBehindGenericMessage() throws Exception {
+        mvc.perform(get("/t/npe")).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.GENERIC_MESSAGE + " Reference: ERR-ABCDEF"));
+        mvc.perform(get("/t/checked")).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.GENERIC_MESSAGE + " Reference: ERR-ABCDEF"));
+        verify(reporter, times(2)).reportRequest(any(), eq(500));
+    }
+
+    @Test void responseStatus5xxIsReported() throws Exception {
+        mvc.perform(get("/t/status-500")).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("PDF generation failed. Reference: ERR-ABCDEF"));
+        verify(reporter).reportRequest(any(ResponseStatusException.class), eq(500));
+    }
+
+    @Test void noReferenceWhenNothingWasRecorded() throws Exception {
+        when(reporter.reportRequest(any(), anyInt())).thenReturn(null);
+        mvc.perform(get("/t/runtime")).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("kaboom"))
+                .andExpect(jsonPath("$.reference").doesNotExist());
+    }
+
+    @Test void clientErrorsAreNeverReported() throws Exception {
+        mvc.perform(get("/t/illegal-arg"));
+        mvc.perform(get("/t/illegal-state"));
+        mvc.perform(get("/t/denied"));
+        mvc.perform(get("/t/not-found"));
+        mvc.perform(get("/t/status"));
+        mvc.perform(get("/t/multipart"));
+        mvc.perform(get("/t/security"));
+        mvc.perform(get("/t/param"));
+        mvc.perform(delete("/t/json"));
+        verifyNoInteractions(reporter);
+    }
 }

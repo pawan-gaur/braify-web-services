@@ -27,6 +27,25 @@ import java.util.concurrent.Executor;
 @Configuration
 public class AsyncConfig implements AsyncConfigurer {
 
+    private final org.springframework.beans.factory.ObjectProvider<com.braify.feature.support.service.ErrorReporter> errorReporter;
+
+    public AsyncConfig(org.springframework.beans.factory.ObjectProvider<com.braify.feature.support.service.ErrorReporter> errorReporter) {
+        this.errorReporter = errorReporter;
+    }
+
+    /** An exception escaping a void {@code @Async} method becomes a support ticket ("Async: Class.method"). */
+    @Override
+    public org.springframework.aop.interceptor.AsyncUncaughtExceptionHandler getAsyncUncaughtExceptionHandler() {
+        return (ex, method, params) -> {
+            org.slf4j.LoggerFactory.getLogger(AsyncConfig.class)
+                    .error("Uncaught exception in @Async {}.{}: {}", method.getDeclaringClass().getSimpleName(), method.getName(), ex.getMessage(), ex);
+            var reporter = errorReporter.getIfAvailable();
+            if (reporter != null) {
+                reporter.reportJob("Async: " + method.getDeclaringClass().getSimpleName() + "." + method.getName(), ex);
+            }
+        };
+    }
+
     /** Pool for long-running bulk jobs (bulk email, bulk PDF): {@code @Async(AsyncConfig.BULK_EXECUTOR)}. */
     public static final String BULK_EXECUTOR = "bulkExecutor";
 
