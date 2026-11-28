@@ -243,11 +243,36 @@ public class EmailDispatcher {
 
         OutboundEmail message = new OutboundEmail(
                 cfg.fromEmail(), fromName, cfg.replyTo(),
-                email, ccEmails, subject, html, attachments);
+                email, cleanCc(email, ccEmails), subject, html, attachments);
 
         EmailSendResult result = senderFactory.get(cfg.provider()).send(cfg, message);
         log.debug("Email dispatched via {} (source={}) to {}", cfg.provider(), cfg.source(), email);
         return result;
+    }
+
+    /** Plain address check — what every provider accepts (no display names, spaces or separators). */
+    private static final java.util.regex.Pattern CC_ADDRESS =
+            java.util.regex.Pattern.compile("^[^\\s@<>()\\[\\],;:\"]+@[^\\s@<>()\\[\\],;:\"]+\\.[^\\s@<>()\\[\\],;:\"]+$");
+
+    /**
+     * CC list safe to hand to a provider: trimmed, de-duplicated (case-insensitive), without the
+     * main recipient, and without malformed addresses. A single bad CC (e.g. from a bulk sheet's
+     * CC column) used to make the provider reject the whole email, so the recipient got nothing;
+     * now it is dropped with a warning and the email still goes out.
+     */
+    static List<String> cleanCc(String recipient, List<String> ccEmails) {
+        if (ccEmails == null || ccEmails.isEmpty()) return ccEmails;
+        List<String> out = new ArrayList<>(ccEmails.size());
+        List<String> dropped = new ArrayList<>();
+        for (String raw : ccEmails) {
+            String cc = raw == null ? "" : raw.trim();
+            if (cc.isEmpty()) continue;
+            if (!CC_ADDRESS.matcher(cc).matches()) { dropped.add(cc); continue; }
+            if (cc.equalsIgnoreCase(recipient == null ? "" : recipient.trim())) continue;
+            if (out.stream().noneMatch(cc::equalsIgnoreCase)) out.add(cc);
+        }
+        if (!dropped.isEmpty()) log.warn("Dropped {} invalid CC address(es) for email to {}: {}", dropped.size(), recipient, dropped);
+        return out;
     }
 
     private String loadHtmlContentFromS3(String templateName) {
