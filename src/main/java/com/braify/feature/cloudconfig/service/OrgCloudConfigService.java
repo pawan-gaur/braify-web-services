@@ -99,19 +99,24 @@ public class OrgCloudConfigService {
             try {
                 provider = OrgCloudConfig.CloudProvider.valueOf(req.getCloud().toUpperCase());
             } catch (IllegalArgumentException e) {
-                throw new RuntimeException(
+                throw new IllegalArgumentException(
                         "Invalid cloud provider: " + req.getCloud() +
                         ". Accepted values: AWS, AZURE, GCP");
             }
         }
+        boolean wantsOwn = provider != null || (req.getBucket() != null && !req.getBucket().isBlank());
+        if (wantsOwn && (provider == null || req.getBucket() == null || req.getBucket().isBlank()))
+            throw new IllegalArgumentException("Choose a cloud provider and a bucket.");
+        if (!wantsOwn && !storageResolver.platformEnabled())
+            throw new IllegalArgumentException("Managed storage isn't available on this platform — keep your own bucket.");
 
         // ── Validate numeric fields ───────────────────────────────────────────
         if (req.getMaxUploadSizeMb() != null && req.getMaxUploadSizeMb() <= 0)
-            throw new RuntimeException("maxUploadSizeMb must be greater than zero");
+            throw new IllegalArgumentException("maxUploadSizeMb must be greater than zero");
         if (req.getPresignedUrlExpiration() != null && req.getPresignedUrlExpiration() <= 0)
-            throw new RuntimeException("presignedUrlExpiration must be greater than zero");
+            throw new IllegalArgumentException("presignedUrlExpiration must be greater than zero");
         if (req.getRetentionDays() != null && req.getRetentionDays() <= 0)
-            throw new RuntimeException("retentionDays must be greater than zero");
+            throw new IllegalArgumentException("retentionDays must be greater than zero");
 
         // ── Preserve immutable fields from existing config ────────────────────
         OrgCloudConfig existing   = org.getCloudConfig();
@@ -160,6 +165,22 @@ public class OrgCloudConfigService {
                 .updatedAt(LocalDateTime.now())
                 .build();
 
+        // Prove the new bucket + credentials work BEFORE switching: every new upload, e-sign PDF and
+        // logo goes there immediately, so a typo used to break the org's storage on save.
+        if (wantsOwn) verifyWritable(updated);
+
+        // Keep the old own-bucket config when the bucket / provider changes, so files already
+        // stored there stay readable (reads are routed by each file's recorded bucket).
+        if (StorageConfigResolver.hasOwnStorage(org) && existing != null
+                && (existing.getCloud() != updated.getCloud()
+                    || !java.util.Objects.equals(existing.getBucket(), updated.getBucket()))) {
+            java.util.List<OrgCloudConfig> prev = org.getPreviousCloudConfigs() != null
+                    ? new java.util.ArrayList<>(org.getPreviousCloudConfigs()) : new java.util.ArrayList<>();
+            prev.removeIf(c -> c.getCloud() == existing.getCloud() && java.util.Objects.equals(c.getBucket(), existing.getBucket()));
+            prev.add(existing);
+            org.setPreviousCloudConfigs(prev);
+        }
+
         org.setCloudConfig(updated);
         orgRepository.save(org);
         storageConfigCache.evictOrg(org.getId());   // StorageService caches resolved creds ~60 s
@@ -201,29 +222,50 @@ public class OrgCloudConfigService {
             return result(false, "Bucket name is not configured.");
         }
 
+        try {
+            verifyWritable(cfg);
+            log.info("Cloud connectivity test PASSED for org '{}' provider={}", orgId, cfg.getCloud());
+            return result(true, "Connected — Braify could write to and delete from " + cfg.getBucket() + ".");
+        } catch (IllegalArgumentException ex) {
+            log.warn("Cloud connectivity test FAILED for org '{}' provider={}: {}", orgId, cfg.getCloud(), ex.getMessage());
+            return result(false, ex.getMessage());
+        }
+    }
+
+    /**
+     * Writes and deletes a tiny object with exactly the request shape real uploads use. (Generating
+     * a pre-signed URL — the old test — is signed locally for AWS, so wrong keys passed.)
+     * @throws IllegalArgumentException with a readable reason when it fails
+     */
+    void verifyWritable(OrgCloudConfig cfg) {
         String accessKey = encryptionService.decryptSafe(cfg.getAccessKey());
         String secretKey = encryptionService.decryptSafe(cfg.getSecretKey());
-
-        CloudDownloadRequest testReq = CloudDownloadRequest.builder()
-                .bucket(cfg.getBucket())
-                .storageKey("__braify-connectivity-test__")
-                .expirationSeconds(60)
-                .awsRegion(cfg.getAwsRegion())
-                .awsAccessKeyId(accessKey)
-                .awsSecretAccessKey(secretKey)
-                // Azure / GCP use the same credential field by convention
-                .azureConnectionString(accessKey)
-                .gcpServiceAccountJson(accessKey)
-                .build();
-
+        String key = ".braify-check/" + java.util.UUID.randomUUID();
+        var uploader = uploaderFactory.get(cfg.getCloud());
         try {
-            uploaderFactory.get(cfg.getCloud()).generatePresignedUrl(testReq);
-            log.info("Cloud connectivity test PASSED for org '{}' provider={}", orgId, cfg.getCloud());
-            return result(true, "Connectivity test passed — credentials accepted by " + cfg.getCloud() + ".");
+            uploader.upload(com.braify.feature.fileupload.cloud.CloudUploadRequest.builder()
+                    .bucket(cfg.getBucket()).storageKey(key)
+                    .data("ok".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                    .contentType("text/plain").originalFilename("braify-check.txt")
+                    .awsRegion(cfg.getAwsRegion())
+                    .awsAccessKeyId(accessKey).awsSecretAccessKey(secretKey)
+                    .azureConnectionString(accessKey)   // Azure: accessKey = connection string
+                    .gcpServiceAccountJson(secretKey)   // GCP:   secretKey = service-account JSON (as uploads)
+                    .build());
         } catch (Exception ex) {
-            log.warn("Cloud connectivity test FAILED for org '{}' provider={}: {}",
-                    orgId, cfg.getCloud(), ex.getMessage());
-            return result(false, "Connectivity test failed: " + ex.getMessage());
+            throw new IllegalArgumentException("Couldn't write to bucket \"" + cfg.getBucket() + "\" with these settings: "
+                    + ex.getMessage() + ". Nothing was changed.");
+        }
+        try {
+            uploader.delete(CloudDownloadRequest.builder()
+                    .bucket(cfg.getBucket()).storageKey(key)
+                    .awsRegion(cfg.getAwsRegion())
+                    .awsAccessKeyId(accessKey).awsSecretAccessKey(secretKey)
+                    .azureConnectionString(accessKey).gcpServiceAccountJson(secretKey)
+                    .build());
+        } catch (Exception ex) {
+            // Writable is what matters; a leftover 2-byte check object is harmless.
+            log.warn("Cloud check object {} could not be deleted from {}: {}", key, cfg.getBucket(), ex.getMessage());
         }
     }
 

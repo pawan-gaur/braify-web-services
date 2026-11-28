@@ -129,11 +129,17 @@ public class StorageConfigResolver {
               : envEnabled() && bucket.equals(objectBucket)            ? envConfig()
               : null;
         if (hasOwnStorage(org)) {
-            boolean ownIsThatBucket = platformForObject != null
-                    && platformForObject.getBucket().equals(org.getCloudConfig().getBucket());
-            return platformForObject != null && !ownIsThatBucket ? platformForObject : org.getCloudConfig();
+            OrgCloudConfig own = org.getCloudConfig();
+            boolean ownIsThatBucket = objectBucket == null || own.getBucket().equals(objectBucket);
+            if (platformForObject != null && !ownIsThatBucket) return platformForObject;
+            if (ownIsThatBucket) return own;
+        } else if (platformForObject != null) {
+            return platformForObject;
         }
-        if (platformForObject != null) return platformForObject;
+        // A bucket the org used before switching (its config was archived on change).
+        OrgCloudConfig previous = previousFor(org, objectBucket);
+        if (previous != null) return previous;
+        if (hasOwnStorage(org)) return org.getCloudConfig();
         if (platformEnabled()) return platformConfig();
         throw new IllegalStateException(NOT_CONFIGURED);
     }
@@ -174,5 +180,16 @@ public class StorageConfigResolver {
 
     private static boolean blank(String s) {
         return s == null || s.isBlank();
+    }
+
+    /** The archived own-bucket config for {@code bucket}, most recent first; null if none. */
+    static OrgCloudConfig previousFor(Organization org, String bucket) {
+        if (bucket == null || org.getPreviousCloudConfigs() == null) return null;
+        java.util.List<OrgCloudConfig> prev = org.getPreviousCloudConfigs();
+        for (int i = prev.size() - 1; i >= 0; i--) {
+            OrgCloudConfig c = prev.get(i);
+            if (c != null && c.getCloud() != null && bucket.equals(c.getBucket())) return c;
+        }
+        return null;
     }
 }
