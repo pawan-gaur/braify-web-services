@@ -13,12 +13,20 @@ import org.springframework.stereotype.Component;
 @Component
 public class AsyncRunner {
 
+    private final org.springframework.beans.factory.ObjectProvider<com.braify.feature.support.service.ErrorReporter> errorReporter;
+
+    public AsyncRunner(org.springframework.beans.factory.ObjectProvider<com.braify.feature.support.service.ErrorReporter> errorReporter) {
+        this.errorReporter = errorReporter;
+    }
+
     @Async
     public void run(Runnable task) {
         try {
             task.run();
         } catch (Exception e) {
             log.warn("Async task failed: {}", e.getMessage(), e);
+            var reporter = errorReporter.getIfAvailable();
+            if (reporter != null) reporter.reportJob("Background task", e);
         }
     }
 

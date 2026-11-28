@@ -22,6 +22,7 @@ import java.time.LocalDate;
 public class QuotaCleanupScheduler {
 
     private final OrgUsageRepository usageRepository;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     /** How many months of usage history to retain. Configurable via application.yml. */
     @Value("${quota.history-retention-months:24}")
@@ -29,6 +30,15 @@ public class QuotaCleanupScheduler {
 
     @Scheduled(cron = "0 0 3 * * *")   // 03:00 every day
     public void purgeOldUsageRecords() {
+        try {
+            purgeOldUsageRecordsOnce();
+        } catch (Exception e) {
+            log.error("[QuotaCleanup] Run failed: {}", e.getMessage(), e);
+            errorReporter.reportJob("Usage history cleanup", e);
+        }
+    }
+
+    private void purgeOldUsageRecordsOnce() {
         LocalDate cutoff = LocalDate.now().minusMonths(retentionMonths);
         int cutoffYear  = cutoff.getYear();
         int cutoffMonth = cutoff.getMonthValue();

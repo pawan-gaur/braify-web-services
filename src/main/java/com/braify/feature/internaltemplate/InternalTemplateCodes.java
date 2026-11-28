@@ -25,4 +25,7 @@ public final class InternalTemplateCodes {
     public static final String ESIGN_COMPLETION_SIGNER  = "ESIGN_COMPLETION_SIGNER";
     public static final String ESIGN_CC_NOTIFICATION    = "ESIGN_CC_NOTIFICATION";
     public static final String ESIGN_CC_COMPLETION      = "ESIGN_CC_COMPLETION";
+
+    // Support (Platform Admins only)
+    public static final String SUPPORT_TICKET_ALERT     = "SUPPORT_TICKET_ALERT";
 }

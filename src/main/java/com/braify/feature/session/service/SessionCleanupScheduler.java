@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 public class SessionCleanupScheduler {
 
     private final UserSessionRepository sessionRepository;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
 
     @Value("${jwt.session-retention-hours:24}")
     private int expirationHours;
@@ -28,6 +29,15 @@ public class SessionCleanupScheduler {
     /** Runs once every 6 hours. */
     @Scheduled(fixedDelay = 6 * 3_600_000L)
     public void purgeInactiveSessions() {
+        try {
+            purgeInactiveSessionsOnce();
+        } catch (Exception e) {
+            log.error("[SessionCleanup] Run failed: {}", e.getMessage(), e);
+            errorReporter.reportJob("Session cleanup", e);
+        }
+    }
+
+    private void purgeInactiveSessionsOnce() {
         LocalDateTime cutoff = LocalDateTime.now().minusHours(expirationHours);
         long deleted = sessionRepository.deleteByActiveFalseAndLastUsedAtBefore(cutoff);
         if (deleted > 0) {

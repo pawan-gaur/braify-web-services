@@ -42,6 +42,7 @@ public class PlatformProviderDefaultsService {
     private final AuditLogService                    auditLogService;
     private final EmailConfigMapper                  emailMapper;
     private final EmailDispatcher                    emailDispatcher;
+    private final com.braify.feature.emaillog.service.EmailLogService emailLogService;
     private final SmsConfigMapper                    smsMapper;
     private final SmsDispatcher                      smsDispatcher;
     private final CloudConfigMapper                  cloudMapper;
@@ -121,9 +122,16 @@ public class PlatformProviderDefaultsService {
         }
         Map<String, Object> m = new LinkedHashMap<>();
         try {
-            var res = emailDispatcher.sendHtmlEmail(
-                    null, recipient, "Braify — platform email default test",
-                    OrgEmailConfigService.probeHtml(), null);
+            var res = emailLogService.recorded(
+                    com.braify.feature.emaillog.model.EmailLog.builder()
+                            .category(com.braify.feature.emaillog.model.EmailLog.Category.OTHER)
+                            .recipient(recipient)
+                            .subject("Braify — platform email default test")
+                            .createdBy(caller != null ? caller.getId() : null)
+                            .build(),
+                    () -> emailDispatcher.sendHtmlEmail(
+                            null, recipient, "Braify — platform email default test",
+                            OrgEmailConfigService.probeHtml(), null));
             log.info("Platform email default test sent to '{}' (id={})",
                     recipient, res != null ? res.getId() : null);
             m.put("success", true);

@@ -54,6 +54,7 @@ public class PdfBulkProcessor {
     private final OrganizationRepository orgRepo;
     private final PdfGenerationService   pdfGenerationService;
     private final FileService            fileService;
+    private final com.braify.feature.support.service.ErrorReporter errorReporter;
     private final EventPublisher         eventPublisher;
     private final MongoTemplate          mongoTemplate;
 
@@ -67,6 +68,8 @@ public class PdfBulkProcessor {
             process(jobId, rows);
         } catch (Exception e) {
             log.error("Bulk PDF job '{}' aborted: {}", jobId, e.getMessage(), e);
+            errorReporter.reportJob("Bulk PDF generation", e,
+                    jobRepo.findById(jobId).map(PdfBulkJob::getOrgId).orElse(null));
             try { Files.deleteIfExists(tempDir().resolve(jobId + ".zip")); } catch (IOException ignored) { }
             mongoTemplate.updateFirst(new Query(Criteria.where("_id").is(jobId)),
                     new Update().set("status", PdfBulkJob.Status.FAILED).set("error", "Unexpected error: " + e.getMessage())
@@ -223,6 +226,15 @@ public class PdfBulkProcessor {
     /** Fails jobs orphaned by a restart and deletes expired temporary ZIPs. */
     @Scheduled(fixedDelay = 30 * 60 * 1000L, initialDelay = 2 * 60 * 1000L)
     public void sweep() {
+        try {
+            sweepOnce();
+        } catch (Exception e) {
+            log.error("Bulk PDF housekeeping failed: {}", e.getMessage(), e);
+            errorReporter.reportJob("Bulk PDF housekeeping", e);
+        }
+    }
+
+    private void sweepOnce() {
         for (PdfBulkJob j : jobRepo.findByStatusInAndCreatedAtBefore(
                 List.of(PdfBulkJob.Status.QUEUED, PdfBulkJob.Status.RUNNING), LocalDateTime.now().minusHours(3))) {
             j.setStatus(PdfBulkJob.Status.FAILED);
