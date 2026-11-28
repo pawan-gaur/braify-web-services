@@ -79,6 +79,7 @@ public class BulkEmailService {
      * execute synchronously on the request thread.
      */
     private final BulkEmailProcessor bulkEmailProcessor;
+    private final com.braify.feature.emaillog.service.EmailCounts emailCounts;
 
     /** Max recipients per campaign. Recipients are separate documents, so this is about request size. */
     @Value("${bulkemail.max-rows:25000}")
@@ -374,7 +375,9 @@ public class BulkEmailService {
         for (String field : LIST_EXCLUDE_FIELDS) q.fields().exclude(field);
         BulkEmailJob job = mongoTemplate.findOne(q, BulkEmailJob.class);
         if (job == null) throw new IllegalArgumentException("Job not found: " + jobId);
-        return BulkEmailJobResponse.from(job);
+        BulkEmailJobResponse resp = BulkEmailJobResponse.from(job);
+        resp.setCcSentCount(emailCounts.ccSentForBulkJob(jobId));
+        return resp;
     }
 
     /**

@@ -57,6 +57,7 @@ public class DashboardService {
     private final OrgFileRepository           fileRepo;
     private final OrgFileUsageRepository      fileUsageRepo;
     private final MongoTemplate               mongoTemplate;
+    private final com.braify.feature.emaillog.service.EmailCounts emailCounts;
     // Resolved by parameter name → the "dashboardExecutor" bean (bounded IO pool).
     private final ExecutorService             dashboardExecutor;
 
@@ -303,10 +304,9 @@ public class DashboardService {
         return mongoTemplate.count(new Query(c), "esign_documents");
     }
 
+    /** Every email sent (To + each CC, all features), all time; null orgId = whole platform. */
     private long emailsSent(String orgId) {
-        Criteria c = Criteria.where("status").is(com.braify.feature.emaillog.model.EmailLog.Status.SENT.name());
-        if (orgId != null) c = c.and("orgId").is(orgId);
-        return mongoTemplate.count(new Query(c), "email_logs");
+        return emailCounts.allTime(orgId);
     }
 
     private Double esignDeclineRate(boolean admin, String orgId) {
@@ -499,7 +499,7 @@ public class DashboardService {
 
     private List<DashboardStats.OrgSummary> orgBreakdown(List<Organization> allOrgs) {
         // Precompute usage grouped by org in one pass each (avoids per-org aggregations).
-        Map<String, Long> emailsByOrg = sumByOrg("bulk_email_jobs", "sentCount",     "orgId");
+        Map<String, Long> emailsByOrg = emailCounts.allTimeByOrg();   // all emails, not just bulk recipients
         Map<String, Long> pdfsByOrg   = sumByOrg("org_usage",        "docsGenerated", "organizationId");
         // Per-org counts: one $group per collection instead of 4 count queries per org.
         Map<String, Long> usersByOrg   = countByOrg("users",           "organizationId", Criteria.where("active").is(true));

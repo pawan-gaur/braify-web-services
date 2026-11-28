@@ -50,6 +50,7 @@ public class QuotaService {
     private final MongoTemplate            mongoTemplate;
     private final AuditorAware<String>     auditorAware;
     private final com.braify.feature.fileupload.repository.OrgFileUsageRepository fileUsageRepository;
+    private final com.braify.feature.emaillog.service.EmailCounts emailCounts;
 
     /** Current actor for audit fields on upserted usage docs (userId, "api-key:…", or "system"). */
     private String currentActor() {
@@ -426,40 +427,24 @@ public class QuotaService {
         return out;
     }
 
-    // ── Email usage (derived from bulk_email_jobs) ────────────────────────────
+    // ── Email usage (every email sent, from email_logs) ───────────────────────
 
     private static LocalDateTime monthStart() {
         return LocalDate.now().withDayOfMonth(1).atStartOfDay();
     }
 
-    /** Bulk emails sent this month for one org (sum of sentCount). */
+    /**
+     * Emails sent this month by one org: every delivered address (To and each CC) across bulk
+     * campaigns, e-sign, template / API sends and system mail. Used to count only bulk recipients.
+     */
     public long emailsThisMonth(String orgId) {
         if (orgId == null) return 0L;
-        Aggregation agg = Aggregation.newAggregation(
-                Aggregation.match(Criteria.where("orgId").is(orgId).and("createdAt").gte(monthStart())),
-                Aggregation.group().sum("sentCount").as("total"));
-        AggregationResults<org.bson.Document> res =
-                mongoTemplate.aggregate(agg, "bulk_email_jobs", org.bson.Document.class);
-        org.bson.Document d = res.getUniqueMappedResult();
-        return d != null && d.get("total") instanceof Number n ? n.longValue() : 0L;
+        return emailCounts.sentSince(orgId, monthStart());
     }
 
-    /** Bulk emails sent this month grouped by org → {orgId: total}. */
+    /** Emails sent this month grouped by org → {orgId: total}. */
     private Map<String, Long> emailsThisMonthByOrg() {
-        Aggregation agg = Aggregation.newAggregation(
-                Aggregation.match(Criteria.where("createdAt").gte(monthStart())),
-                Aggregation.group("orgId").sum("sentCount").as("total"));
-        AggregationResults<org.bson.Document> res =
-                mongoTemplate.aggregate(agg, "bulk_email_jobs", org.bson.Document.class);
-        Map<String, Long> map = new HashMap<>();
-        for (org.bson.Document d : res.getMappedResults()) {
-            Object id = d.get("_id");
-            if (id != null) {
-                Object total = d.get("total");
-                map.put(id.toString(), total instanceof Number n ? n.longValue() : 0L);
-            }
-        }
-        return map;
+        return emailCounts.sentByOrgSince(monthStart());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
