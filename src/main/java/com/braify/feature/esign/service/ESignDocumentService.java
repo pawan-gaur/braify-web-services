@@ -203,6 +203,10 @@ public class ESignDocumentService {
                 0, Map.of("sourceType", doc.getSourceType().name()),
                 principal.getUsername(), principal.getOrgId());
 
+        // Field placements sent with the request (bulk rows always carry them).
+        if (req.getFields() != null && !req.getFields().isEmpty()) {
+            return saveFields(doc.getId(), req.getFields(), principal, ip, ua);
+        }
         return DocumentResponse.from(doc, List.of(), false);
     }
 
@@ -420,6 +424,32 @@ public class ESignDocumentService {
 
     // ── Send to client ──────────────────────────────────────────────────────
 
+    /**
+     * A document may only be sent when it has at least one Signature field for a signer and
+     * every signatory has at least one field of their own (unassigned signer fields belong to
+     * the first signatory, as at signing time). Otherwise signers could "complete" it with one
+     * click and nothing would be stamped on the PDF.
+     */
+    static void assertSignable(ESignDocument doc, List<ESignSignatureField> fields) {
+        List<ESignSignatureField> signerFields = fields.stream()
+                .filter(f -> f.getFilledBy() != ESignSignatureField.FilledBy.CREATOR)
+                .toList();
+        if (signerFields.stream().noneMatch(f -> f.getFieldType() == ESignSignatureField.FieldType.SIGNATURE)) {
+            throw new IllegalArgumentException("Add at least one Signature field for a signer before sending.");
+        }
+        List<ESignDocument.Signatory> sigs = doc.getSignatories();
+        if (sigs == null || sigs.isEmpty()) return;
+        String firstId = sigs.get(0).getId();
+        for (ESignDocument.Signatory s : sigs) {
+            boolean hasField = signerFields.stream().anyMatch(f ->
+                    java.util.Objects.equals(s.getId(), f.getSignatoryId() != null ? f.getSignatoryId() : firstId));
+            if (!hasField) {
+                String who = s.getName() != null && !s.getName().isBlank() ? s.getName() : s.getEmail();
+                throw new IllegalArgumentException(who + " has no fields to sign. Assign at least one field to every signer.");
+            }
+        }
+    }
+
     public DocumentResponse sendDocument(String docId,
                                          int tokenValidDays,
                                          UserDetailsImpl principal,
@@ -430,6 +460,9 @@ public class ESignDocumentService {
             doc.getStatus() == ESignDocument.Status.CANCELLED) {
             throw new IllegalStateException("Document is already " + doc.getStatus());
         }
+
+        // Nothing to sign → nothing to send (checked before any quota is charged).
+        assertSignable(doc, fieldRepo.findByDocumentIdOrderByPageAscYAsc(docId));
 
         // Enforce monthly e-sign quota before sending (one document = one quota unit,
         // regardless of how many signatories it has).
