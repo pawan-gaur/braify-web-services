@@ -225,8 +225,11 @@ public class SignerInboxService {
     private Optional<SignerDocumentItem> classify(ESignDocument doc, String email, Map<String, String> orgNames) {
         if (doc.getStatus() == null || doc.getStatus() == ESignDocument.Status.DRAFT) return Optional.empty();
 
-        List<ESignDocument.Signatory> sigs = doc.getSignatories() != null ? doc.getSignatories() : List.of();
+        // A signer the sender removed loses the document entirely (hidden, can't open / view / download).
         Optional<ESignDocument.Signatory> meOpt = findSignatory(doc, email);
+        if (meOpt.isPresent() && meOpt.get().getStatus() == ESignDocument.SignatoryStatus.REMOVED) return Optional.empty();
+        List<ESignDocument.Signatory> sigs = doc.getSignatories() == null ? List.of() : doc.getSignatories().stream()
+                .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.REMOVED).toList();
         boolean legacySigner = sigs.isEmpty() && SignerEmails.same(doc.getClientEmail(), email);
         boolean isSigner = meOpt.isPresent() || legacySigner;
         boolean isCc = containsEmail(doc.getCcEmails(), email) || containsEmail(doc.getCompletionCcEmails(), email);
@@ -300,7 +303,7 @@ public class SignerInboxService {
     private Optional<ESignDocument.Signatory> currentTurn(ESignDocument doc) {
         if (doc.getSignatories() == null) return Optional.empty();
         return doc.getSignatories().stream()
-                .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.SIGNED)
+                .filter(s -> ESignDocument.SignatoryStatus.awaiting(s.getStatus()))
                 .min(Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder));
     }
 

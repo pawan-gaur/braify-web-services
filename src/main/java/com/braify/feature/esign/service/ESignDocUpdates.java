@@ -67,12 +67,41 @@ public class ESignDocUpdates {
                 ESignDocument.class);
     }
 
-    /** Signatory submitted. */
-    public void markSigned(String docId, String signatoryId, LocalDateTime now) {
-        if (signatoryId == null) return;
-        mongo.updateFirst(signatory(docId, signatoryId),
+    /**
+     * Signatory submitted. Refused (false) when the sender has removed them — a removal and a
+     * submit racing each other can't both win.
+     */
+    public boolean markSigned(String docId, String signatoryId, LocalDateTime now) {
+        if (signatoryId == null) return true;   // legacy single-signer document
+        return mongo.updateFirst(Query.query(Criteria.where("_id").is(docId)
+                        .and("signatories").elemMatch(Criteria.where("id").is(signatoryId).and("status").ne(SignatoryStatus.REMOVED))),
                 touched().set("signatories.$.status", SignatoryStatus.SIGNED).set("signatories.$.signedAt", now),
-                ESignDocument.class);
+                ESignDocument.class).getModifiedCount() > 0;
+    }
+
+    /**
+     * Sender removes a signer who hasn't signed, while the document is out for signing. Their
+     * current token id is cleared. @return false if they signed / were removed meanwhile, or the
+     * document is no longer open
+     */
+    public boolean removeSignatory(String docId, String signatoryId, String by, String reason, LocalDateTime now) {
+        return mongo.updateFirst(Query.query(Criteria.where("_id").is(docId).and("status").in(SIGNING_OPEN)
+                        .and("signatories").elemMatch(Criteria.where("id").is(signatoryId)
+                                .and("status").in(SignatoryStatus.PENDING, SignatoryStatus.VIEWED, null))),
+                touched().set("signatories.$.status", SignatoryStatus.REMOVED)
+                        .set("signatories.$.removedAt", now).set("signatories.$.removedBy", by)
+                        .set("signatories.$.removedReason", reason).set("signatories.$.tokenJti", null),
+                ESignDocument.class).getModifiedCount() > 0;
+    }
+
+    /** Undo a removal (only while the document is still out for signing). */
+    public boolean restoreSignatory(String docId, String signatoryId) {
+        return mongo.updateFirst(Query.query(Criteria.where("_id").is(docId).and("status").in(SIGNING_OPEN)
+                        .and("signatories").elemMatch(Criteria.where("id").is(signatoryId).and("status").is(SignatoryStatus.REMOVED))),
+                touched().set("signatories.$.status", SignatoryStatus.PENDING)
+                        .unset("signatories.$.removedAt").unset("signatories.$.removedBy").unset("signatories.$.removedReason")
+                        .unset("signatories.$.viewedAt").unset("signatories.$.consentedAt"),
+                ESignDocument.class).getModifiedCount() > 0;
     }
 
     /**
@@ -81,8 +110,16 @@ public class ESignDocUpdates {
      * @return the updated document, or null if not everyone has signed yet / someone else won
      */
     public ESignDocument completeIfAllSigned(String docId, LocalDateTime now) {
-        Query q = Query.query(Criteria.where("_id").is(docId).and("status").in(SIGNING_OPEN)
-                .and("signatories").not().elemMatch(Criteria.where("status").ne(SignatoryStatus.SIGNED)));
+        // Every signatory is SIGNED or REMOVED (nobody still to sign) and at least one actually signed.
+        // Legacy documents have no signatories array at all.
+        Query q = Query.query(new Criteria().andOperator(
+                Criteria.where("_id").is(docId).and("status").in(SIGNING_OPEN),
+                Criteria.where("signatories").not().elemMatch(
+                        Criteria.where("status").nin(SignatoryStatus.SIGNED, SignatoryStatus.REMOVED)),
+                new Criteria().orOperator(
+                        Criteria.where("signatories").exists(false),
+                        Criteria.where("signatories").size(0),
+                        Criteria.where("signatories").elemMatch(Criteria.where("status").is(SignatoryStatus.SIGNED)))));
         return mongo.findAndModify(q, touched().set("status", Status.SIGNED).set("submittedAt", now),
                 FindAndModifyOptions.options().returnNew(true), ESignDocument.class);
     }

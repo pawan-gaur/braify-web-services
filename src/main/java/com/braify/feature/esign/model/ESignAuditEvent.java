@@ -46,7 +46,9 @@ public class ESignAuditEvent {
         DOCUMENT_DOWNLOADED,    // creator downloaded final PDF
         CLIENT_ATTACHMENT_UPLOADED, // client uploaded a supporting document post-signing
         LINK_EXPIRED,
-        DOCUMENT_CANCELLED
+        DOCUMENT_CANCELLED,
+        SIGNATORY_REMOVED,      // sender removed a signer before they signed (metadata: signatory, reason)
+        SIGNATORY_RESTORED      // sender restored a removed signer (new link issued)
     }
     private EventType event;
 

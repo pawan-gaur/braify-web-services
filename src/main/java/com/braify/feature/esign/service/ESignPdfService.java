@@ -523,6 +523,8 @@ public class ESignPdfService {
     private List<ESignDocument.Signatory> effectiveSignatoriesForReport(ESignDocument doc) {
         if (doc.getSignatories() != null && !doc.getSignatories().isEmpty())
             return doc.getSignatories().stream()
+                    // Removed signers aren't on the certificate (the removal is in the in-app audit trail).
+                    .filter(s -> s.getStatus() != ESignDocument.SignatoryStatus.REMOVED)
                     .sorted(java.util.Comparator.comparingInt(ESignDocument.Signatory::getSigningOrder))
                     .toList();
         return List.of(ESignDocument.Signatory.builder()
