@@ -41,6 +41,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Map;
+import com.braify.feature.audit.model.AuditLog;
 
 @Slf4j
 @RestController
@@ -59,6 +60,8 @@ public class AuthController {
     private final com.braify.feature.auth.service.PasswordPolicyService passwordPolicyService;
     private final EmailOtpService emailOtpService;
     private final SignupService signupService;
+    private final com.braify.feature.session.service.SessionService sessionService;
+    private final com.braify.feature.audit.service.AuditLogService auditLogService;
 
     /** Name of the httpOnly refresh-token cookie. Scoped to /api/auth so it is only ever sent to auth endpoints. */
     private static final String REFRESH_COOKIE = "refresh_token";
@@ -202,8 +205,13 @@ public class AuthController {
 
     /** Turn MFA off (rejected if the org policy is REQUIRED). */
     @PostMapping("/mfa/disable")
-    public ResponseEntity<Void> mfaDisable(@RequestBody MfaCodeRequest req, Authentication auth) {
-        mfaService.disable(currentUser(auth), req.getCode());
+    public ResponseEntity<Void> mfaDisable(@RequestBody MfaCodeRequest req, Authentication auth,
+                                           jakarta.servlet.http.HttpServletRequest http) {
+        AppUser me = currentUser(auth);
+        mfaService.disable(me, req.getCode());
+        // Turning off a second factor ends every other session (keeps this one).
+        Object jti = http.getAttribute(com.braify.config.RequestLoggingFilter.SESSION_ID_ATTR);
+        sessionService.revokeAllMyOtherSessions(me, jti instanceof String j ? j : null);
         return ResponseEntity.noContent().build();
     }
 
@@ -345,6 +353,10 @@ public class AuthController {
         it.setUsedAt(LocalDateTime.now());
         tokenRepository.save(it);
 
+        auditLogService.log(user.getId(), user.getEmail(),
+                AuditLog.Action.PASSWORD_CHANGED, AuditLog.ResourceType.USER,
+                0, Map.of("via", "invitation accepted"), user.getEmail(), user.getOrganizationId());
+
         log.info("Invite accepted for user '{}'", user.getEmail());
         return ResponseEntity.ok(Map.of("message", "Password set successfully. You can now log in."));
     }
@@ -397,11 +409,20 @@ public class AuthController {
         passwordPolicyService.applyNewPassword(user, newPassword);
         user.setMustChangePassword(false);
         user.setPasswordMailboxVerified(true);   // set via an emailed link
+        // A reset proves mailbox ownership: lift any lockout from earlier wrong passwords.
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
         userRepository.save(user);
 
         it.setUsed(true);
         it.setUsedAt(LocalDateTime.now());
         tokenRepository.save(it);
+
+        // "I think I was hacked → reset password" must sign the other party out everywhere.
+        int ended = sessionService.revokeAllForUser(user.getId(), "Password reset");
+        auditLogService.log(user.getId(), user.getEmail(),
+                AuditLog.Action.PASSWORD_CHANGED, AuditLog.ResourceType.USER,
+                0, Map.of("via", "reset link", "sessionsEnded", ended), user.getEmail(), user.getOrganizationId());
 
         log.info("Password reset completed for user '{}'", user.getEmail());
         return ResponseEntity.ok(Map.of("message", "Password reset successfully. You can now log in."));

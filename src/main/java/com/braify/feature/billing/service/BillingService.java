@@ -356,6 +356,12 @@ public class BillingService {
         if (!billingAvailable()) throw new IllegalStateException("Online billing isn't available yet. Please contact us to upgrade.");
     }
 
+    /** The org pays through a live Stripe subscription (plan changes belong in Stripe). */
+    public static boolean hasLiveStripeSubscription(Organization org) {
+        OrgBilling b = org.getBilling();
+        return b != null && b.getManagedBy() == OrgBilling.ManagedBy.STRIPE && isLive(b.getStatus());
+    }
+
     private static boolean isLive(String status) {
         return "ACTIVE".equals(status) || "PAST_DUE".equals(status) || "INCOMPLETE".equals(status);
     }

@@ -37,6 +37,8 @@ public class ESignClientService {
     private final ESignEmailService            emailService;
     private final ESignAuditService            auditService;
     private final ESignStorageService          esignStorage;
+    private final ESignDocUpdates              docUpdates;
+    private final com.braify.feature.notification.service.NotificationService notificationService;
 
     // ── Open document (validate token, return doc + fields) ─────────────────
 
@@ -47,23 +49,24 @@ public class ESignClientService {
         ESignDocument.Signatory signatory = resolveSignatory(doc, token);
 
         boolean dirty = false;
+        LocalDateTime now = LocalDateTime.now();
 
-        // Mark this signatory as having viewed the document
+        // Mark this signatory as having viewed the document (targeted write — see ESignDocUpdates)
         if (signatory != null && signatory.getStatus() == ESignDocument.SignatoryStatus.PENDING) {
+            docUpdates.markViewed(doc.getId(), signatory.getId(), now);
             signatory.setStatus(ESignDocument.SignatoryStatus.VIEWED);
-            signatory.setViewedAt(LocalDateTime.now());
+            signatory.setViewedAt(now);
             dirty = true;
         }
 
         // Doc-level: first open transitions PENDING → IN_REVIEW
-        if (doc.getStatus() == ESignDocument.Status.PENDING) {
+        if (doc.getStatus() == ESignDocument.Status.PENDING && docUpdates.markInReview(doc.getId(), now)) {
             doc.setStatus(ESignDocument.Status.IN_REVIEW);
-            doc.setViewedAt(LocalDateTime.now());
+            doc.setViewedAt(now);
             dirty = true;
         }
 
         if (dirty) {
-            docRepo.save(doc);
             auditService.log(doc.getId(), token.getClientEmail(),
                     ESignAuditEvent.ActorType.CLIENT,
                     ESignAuditEvent.EventType.DOCUMENT_VIEWED, ip, ua, null);
@@ -96,7 +99,7 @@ public class ESignClientService {
         LocalDateTime now = LocalDateTime.now();
         if (signatory != null && signatory.getConsentedAt() == null) {
             signatory.setConsentedAt(now);
-            docRepo.save(doc);
+            docUpdates.markConsented(doc.getId(), signatory.getId(), now);
         }
         auditService.log(doc.getId(), token.getClientEmail(),
                 ESignAuditEvent.ActorType.CLIENT,
@@ -197,9 +200,9 @@ public class ESignClientService {
                 throw new SecurityException("This field belongs to a different signatory");
         }
 
+        ESignSignatureField.SigningMethod method = validateFieldValue(field, req);
         field.setValue(req.getValue());
-        field.setSigningMethod(ESignSignatureField.SigningMethod.valueOf(
-                req.getSigningMethod().toUpperCase()));
+        field.setSigningMethod(method);
         field.setSignedAt(LocalDateTime.now());
         field.setSignedTimeZone(req.getTimeZone());   // signer's browser timezone, for display
         if (req.getFontSize() != null && req.getFontSize() > 0)
@@ -236,7 +239,7 @@ public class ESignClientService {
             throw new IllegalStateException(
                     "There is nothing for you to sign on this document. Please contact the sender.");
         List<String> unsigned = myFields.stream()
-                .filter(f -> f.isRequired() && (f.getValue() == null || f.getValue().isBlank()))
+                .filter(f -> f.isRequired() && !isFilled(f))
                 .map(f -> f.getLabel() != null ? f.getLabel() : f.getId())
                 .toList();
 
@@ -245,9 +248,11 @@ public class ESignClientService {
 
         // Consume this signatory's token + mark them signed
         tokenService.markUsed(token.getJti());
+        LocalDateTime signedAt = LocalDateTime.now();
         if (signatory != null) {
+            docUpdates.markSigned(doc.getId(), signatory.getId(), signedAt);
             signatory.setStatus(ESignDocument.SignatoryStatus.SIGNED);
-            signatory.setSignedAt(LocalDateTime.now());
+            signatory.setSignedAt(signedAt);
         }
 
         auditService.log(doc.getId(), token.getClientEmail(),
@@ -255,28 +260,25 @@ public class ESignClientService {
                 ESignAuditEvent.EventType.DOCUMENT_SUBMITTED, ip, ua,
                 Map.of("fieldsSigned", myFields.stream().filter(f -> f.getValue() != null).count()));
 
-        boolean allSigned = doc.getSignatories() == null || doc.getSignatories().isEmpty()
-                || doc.getSignatories().stream()
-                       .allMatch(s -> s.getStatus() == ESignDocument.SignatoryStatus.SIGNED);
-
-        if (allSigned) {
-            doc.setStatus(ESignDocument.Status.SIGNED);
-            doc.setSubmittedAt(LocalDateTime.now());
-            docRepo.save(doc);
-            esignEvents.signed(doc, signatory);   // after the status change, so the payload is current
+        // Decided against the database, not this request's stale copy: when signers submit at the
+        // same moment exactly one of them sees "everyone has signed" and finalizes.
+        ESignDocument result = docUpdates.completeIfAllSigned(doc.getId(), signedAt);
+        if (result != null) {
+            esignEvents.signed(result, signatory);   // after the status change, so the payload is current
             // Stamp ALL signatories' fields into the final PDF + send completion emails
-            finalizeDocumentAsync(doc, allFields, ip, ua);
+            finalizeDocumentAsync(result, allFields, ip, ua);
         } else {
-            doc.setStatus(ESignDocument.Status.PARTIALLY_SIGNED);
-            docRepo.save(doc);
-            esignEvents.signed(doc, signatory);
+            docUpdates.markPartiallySigned(doc.getId());
+            result = fetchDoc(doc.getId());
+            esignEvents.signed(result, signatory);
             // Sequential mode: hand the document to the next signatory in order
-            if (doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL) {
-                inviteNextSignatory(doc, ip, ua);
+            if (result.getStatus() == ESignDocument.Status.PARTIALLY_SIGNED
+                    && result.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL) {
+                inviteNextSignatory(result, ip, ua);
             }
         }
 
-        return DocumentResponse.from(doc, allFields, false);
+        return DocumentResponse.from(result, allFields, false);
     }
 
     // ── Async finalization ───────────────────────────────────────────────────
@@ -305,7 +307,7 @@ public class ESignClientService {
             throw new IllegalStateException(
                     "Only a fully-signed document can be finalized (this one is " + doc.getStatus() + ").");
         }
-        if (manual) { doc.setFinalizeAttempts(0); docRepo.save(doc); }
+        if (manual) { doc.setFinalizeAttempts(0); docUpdates.resetFinalizeAttempts(doc.getId()); }
         List<ESignSignatureField> fields = fieldRepo.findByDocumentIdOrderByPageAscYAsc(doc.getId());
         return doFinalize(doc, fields, ip, ua);
     }
@@ -330,12 +332,18 @@ public class ESignClientService {
             String hash = pdfService.sha256Hex(signedBytes);
 
             // 2. Upload the signed PDF to cloud storage; keep only the reference.
-            doc.setSignedFileId(esignStorage.storeSignedPdf(doc, signedBytes));
+            String signedFileId = esignStorage.storeSignedPdf(doc, signedBytes);
+            LocalDateTime completedAt = LocalDateTime.now();
+            // Only while still SIGNED: a concurrent finalize (async + retry/manual) or a cancel wins once.
+            if (!docUpdates.markCompleted(doc.getId(), signedFileId, hash, completedAt)) {
+                log.info("Finalize for doc {} skipped — already completed or no longer SIGNED", doc.getId());
+                return fetchDoc(doc.getId()).getStatus() == ESignDocument.Status.COMPLETED;
+            }
+            doc.setSignedFileId(signedFileId);
             doc.setSignedPdfHash(hash);
             doc.setStatus(ESignDocument.Status.COMPLETED);
-            doc.setCompletedAt(LocalDateTime.now());
-            doc.setFinalizeError(null);   // clear any prior failure
-            docRepo.save(doc);
+            doc.setCompletedAt(completedAt);
+            doc.setFinalizeError(null);
             esignEvents.completed(doc);
 
             auditService.log(doc.getId(), "SYSTEM",
@@ -346,7 +354,7 @@ public class ESignClientService {
             // 2. Send completion emails and record who was notified (per-recipient status).
             var notifications = emailService.sendCompletionEmails(doc, creatorEmail, creatorName, signedBytes);
             doc.setCompletionNotifications(notifications);
-            docRepo.save(doc);
+            docUpdates.setCompletionNotifications(doc.getId(), notifications);
             auditService.log(doc.getId(), "SYSTEM",
                     ESignAuditEvent.ActorType.SYSTEM,
                     ESignAuditEvent.EventType.COMPLETION_EMAIL_SENT, ip, ua,
@@ -358,14 +366,9 @@ public class ESignClientService {
             // Record the failure so the document isn't silently stranded at SIGNED — it stays
             // retryable (manual "Finalize now" + the retry scheduler) and the error is visible.
             try {
-                ESignDocument fresh = docRepo.findById(doc.getId()).orElse(doc);
-                if (fresh.getStatus() == ESignDocument.Status.SIGNED) {
-                    fresh.setFinalizeAttempts(fresh.getFinalizeAttempts() + 1);
-                    fresh.setFinalizeError(e.getMessage() != null
-                            ? (e.getMessage().length() > 500 ? e.getMessage().substring(0, 500) : e.getMessage())
-                            : e.getClass().getSimpleName());
-                    docRepo.save(fresh);
-                }
+                docUpdates.recordFinalizeFailure(doc.getId(), e.getMessage() != null
+                        ? (e.getMessage().length() > 500 ? e.getMessage().substring(0, 500) : e.getMessage())
+                        : e.getClass().getSimpleName());
             } catch (Exception ignore) { /* best-effort */ }
             return false;
         }
@@ -434,9 +437,16 @@ public class ESignClientService {
             }
         }
 
+        // Who is uploading: the signer this link belongs to (used to be always signer #1).
+        String uploaderEmail = tokenService.peekSigningToken(rawJwt)
+                .map(ESignTokenService.TokenPeek::email).orElse(doc.getClientEmail());
+        String uploaderSignatoryId = doc.getSignatories() == null ? null : doc.getSignatories().stream()
+                .filter(s -> s.getEmail() != null && s.getEmail().equalsIgnoreCase(uploaderEmail))
+                .map(ESignDocument.Signatory::getId).findFirst().orElse(null);
+
         // Store the file; the document keeps only metadata + the file id
         String fileId = esignStorage.storeAttachment(doc, file.getBytes(), file.getOriginalFilename(),
-                file.getContentType(), "signer:" + doc.getClientEmail());
+                file.getContentType(), "signer:" + uploaderEmail);
         ESignDocument.ClientAttachment attachment = ESignDocument.ClientAttachment.builder()
                 .id(UUID.randomUUID().toString())
                 .fileName(file.getOriginalFilename())
@@ -445,13 +455,14 @@ public class ESignClientService {
                 .fileSize(file.getSize())
                 .uploadedAt(LocalDateTime.now())
                 .uploadedFromIp(ip)
+                .uploadedByEmail(uploaderEmail)
+                .signatoryId(uploaderSignatoryId)
                 .build();
 
-        existing.add(attachment);
-        doc.setClientAttachments(existing);
-        docRepo.save(doc);
+        // Atomic append — a whole-document save here used to race with finalization and wipe it.
+        docUpdates.addAttachment(docId, attachment);
 
-        auditService.logAsync(docId, doc.getClientEmail(),
+        auditService.logAsync(docId, uploaderEmail,
                 ESignAuditEvent.ActorType.CLIENT,
                 ESignAuditEvent.EventType.CLIENT_ATTACHMENT_UPLOADED, ip, null,
                 Map.of("fileName",    attachment.getFileName(),
@@ -566,7 +577,7 @@ public class ESignClientService {
 
         if (sig.isRemindersOptedOut() != optOut) {
             sig.setRemindersOptedOut(optOut);
-            docRepo.save(doc);
+            docUpdates.setRemindersOptedOut(doc.getId(), sig.getId(), optOut);
             auditService.log(doc.getId(), sig.getEmail(),
                     ESignAuditEvent.ActorType.CLIENT,
                     ESignAuditEvent.EventType.DOCUMENT_SENT, ip, ua,
@@ -701,13 +712,87 @@ public class ESignClientService {
 
         String tokenJwt = tokenService.issueSigningToken(doc, next, validDays);
         if (next.getInvitedAt() == null) next.setInvitedAt(LocalDateTime.now());
-        docRepo.save(doc);   // persist the new tokenJti on the signatory
-        emailService.sendSigningInvitation(doc, next.getName(), next.getEmail(), false, tokenJwt);
+        docUpdates.setSignatoryToken(doc.getId(), next);   // persist the new tokenJti on the signatory
+        boolean sent = emailService.sendSigningInvitation(doc, next.getName(), next.getEmail(), false, tokenJwt);
 
         auditService.logAsync(doc.getId(), next.getEmail(),
                 ESignAuditEvent.ActorType.SYSTEM,
                 ESignAuditEvent.EventType.DOCUMENT_SENT, ip, ua,
-                Map.of("sequentialNext", next.getEmail()));
+                sent ? Map.of("sequentialNext", next.getEmail())
+                     : Map.of("sequentialNext", next.getEmail(), "error", "invitation email failed"));
+        // The document would otherwise stall silently until it expires — tell the sender.
+        if (!sent) notifyInviteFailed(doc, next);
+    }
+
+    // ── Field value validation ──────────────────────────────────────────────
+
+    static final int MAX_IMAGE_DATA_URL_CHARS = 2_800_000;   // ≈2 MB image as base64
+    static final int MAX_TEXT_CHARS = 500;
+    private static final java.util.regex.Pattern IMAGE_DATA_URL =
+            java.util.regex.Pattern.compile("^data:image/(png|jpe?g);base64,([A-Za-z0-9+/=\\r\\n]+)$");
+
+    /**
+     * Rejects values that would break finalization or slip past the required-field check:
+     * unknown/missing signing method (was a 500), malformed or oversized images, over-long or
+     * control-character text, non-ISO dates, checkbox values other than true/false.
+     * A blank value clears the field.
+     */
+    static ESignSignatureField.SigningMethod validateFieldValue(ESignSignatureField field, SignFieldRequest req) {
+        ESignSignatureField.SigningMethod method;
+        try {
+            method = ESignSignatureField.SigningMethod.valueOf(
+                    req.getSigningMethod() == null ? "" : req.getSigningMethod().trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Choose how to sign: draw, type or upload.");
+        }
+        String v = req.getValue();
+        if (v == null || v.isBlank()) return method;
+
+        ESignSignatureField.FieldType type = field.getFieldType();
+        if (type == ESignSignatureField.FieldType.CHECKBOX) {
+            if (!v.equals("true") && !v.equals("false"))
+                throw new IllegalArgumentException("A checkbox can only be ticked or unticked.");
+            return method;
+        }
+        if (method == ESignSignatureField.SigningMethod.DRAW || method == ESignSignatureField.SigningMethod.UPLOAD) {
+            if (v.length() > MAX_IMAGE_DATA_URL_CHARS)
+                throw new IllegalArgumentException("That signature image is too large (max 2 MB).");
+            java.util.regex.Matcher m = IMAGE_DATA_URL.matcher(v);
+            if (!m.matches())
+                throw new IllegalArgumentException("The signature must be a PNG or JPEG image.");
+            try { java.util.Base64.getMimeDecoder().decode(m.group(2)); }
+            catch (IllegalArgumentException e) { throw new IllegalArgumentException("The signature image is damaged — please try again."); }
+            return method;
+        }
+        // TYPE
+        if (v.length() > MAX_TEXT_CHARS)
+            throw new IllegalArgumentException("That text is too long (max " + MAX_TEXT_CHARS + " characters).");
+        if (v.chars().anyMatch(c -> Character.isISOControl(c)))
+            throw new IllegalArgumentException("That text contains characters that can't be used.");
+        if (type == ESignSignatureField.FieldType.DATE) {
+            try { java.time.LocalDate.parse(v.trim()); }
+            catch (java.time.format.DateTimeParseException e) { throw new IllegalArgumentException("Enter a valid date."); }
+        }
+        return method;
+    }
+
+    /** A required field counts as filled when it has a value — a checkbox only when ticked. */
+    static boolean isFilled(ESignSignatureField f) {
+        if (f.getValue() == null || f.getValue().isBlank()) return false;
+        return f.getFieldType() != ESignSignatureField.FieldType.CHECKBOX || "true".equals(f.getValue());
+    }
+
+    /** In-app notice to the sender that the next signer's invitation couldn't be emailed. */
+    private void notifyInviteFailed(ESignDocument doc, ESignDocument.Signatory next) {
+        try {
+            String who = next.getName() != null && !next.getName().isBlank() ? next.getName() : next.getEmail();
+            notificationService.notify(doc.getOrgId(), doc.getCreatedBy(), "esign.invite.failed",
+                    "Couldn't email the next signer (" + who + ") for \"" + doc.getTitle()
+                            + "\". Open the document and use Resend.",
+                    "/esign/" + doc.getId());
+        } catch (Exception e) {
+            log.warn("Could not notify sender about failed invite for doc {}: {}", doc.getId(), e.getMessage());
+        }
     }
 
     private ESignDocument fetchDoc(String docId) {

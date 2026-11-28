@@ -85,7 +85,10 @@ public class SearchController {
             Criteria c = Criteria.where("status").ne(OrgFile.FileStatus.DELETED).and("originalFilename").regex(rx);
             if (!pa) c = c.and("organizationId").is(u.getOrganizationId());
             out.put("files", mongoTemplate.find(query(c, "createdAt", "originalFilename", "fileId"), OrgFile.class).stream()
-                    .map(f -> item(f.getFileId(), f.getOriginalFilename(), "File", "/files")).toList());
+                    // Opens the Files list filtered to this file (there's no file detail page).
+                    .map(f -> item(f.getFileId(), f.getOriginalFilename(), "File",
+                            "/files?keyword=" + java.net.URLEncoder.encode(
+                                    Objects.toString(f.getOriginalFilename(), ""), java.nio.charset.StandardCharsets.UTF_8))).toList());
         }
         if (pa || u.getRole() == AppUser.Role.ORG_ADMIN || u.getRole() == AppUser.Role.ADMIN) {
             Criteria c = new Criteria().orOperator(
@@ -93,7 +96,7 @@ public class SearchController {
             if (!pa) c = new Criteria().andOperator(c, Criteria.where("organizationId").is(u.getOrganizationId()));
             out.put("users", mongoTemplate.find(query(c, "createdAt", "firstName", "lastName", "email"), AppUser.class).stream()
                     .map(x -> item(x.getId(), (Objects.toString(x.getFirstName(), "") + " " + Objects.toString(x.getLastName(), "")).trim()
-                            + " · " + x.getEmail(), "User", "/users")).toList());
+                            + " · " + x.getEmail(), "User", "/users/" + x.getId())).toList());
         }
         return out;
     }

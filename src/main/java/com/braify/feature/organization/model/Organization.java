@@ -109,6 +109,13 @@ public class Organization {
      */
     private OrgCloudConfig cloudConfig;
 
+    /**
+     * Earlier own-bucket configs (credentials still encrypted), kept when the org switches bucket or
+     * provider so files written there stay readable — reads are routed by the bucket recorded on
+     * each file (StorageConfigResolver.forRead).
+     */
+    private java.util.List<OrgCloudConfig> previousCloudConfigs;
+
     // ── E-Sign reminders ───────────────────────────────────────────────────────
 
     /**

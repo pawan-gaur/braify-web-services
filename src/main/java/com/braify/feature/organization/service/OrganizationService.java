@@ -74,7 +74,7 @@ public class OrganizationService {
      */
     public Organization create(OrganizationRequest req, String performedBy, String createdById) {
         if (orgRepository.existsByCode(req.getCode())) {
-            throw new RuntimeException("Code already taken: " + req.getCode());
+            throw new IllegalStateException("Code already taken: " + req.getCode());
         }
         Organization org = Organization.builder()
                 .name(req.getName())
@@ -266,7 +266,15 @@ public class OrganizationService {
         try {
             newPlan = SubscriptionPlan.valueOf(req.getSubscriptionPlan().toUpperCase());
         } catch (IllegalArgumentException e) {
-            throw new RuntimeException("Unknown subscription plan: " + req.getSubscriptionPlan());
+            throw new IllegalArgumentException("Unknown subscription plan: " + req.getSubscriptionPlan());
+        }
+
+        // A paying Stripe customer: a manual change here would keep charging them and make later
+        // Stripe changes (cancel / downgrade) be ignored. Change or cancel it in Stripe instead.
+        if (com.braify.feature.billing.service.BillingService.hasLiveStripeSubscription(org)) {
+            throw new IllegalStateException("This organisation pays through Stripe (subscription "
+                    + org.getBilling().getSubscriptionId() + "). Change or cancel the plan in the Stripe "
+                    + "dashboard; Braify updates automatically.");
         }
 
         org.setSubscriptionPlan(newPlan);
@@ -310,6 +318,10 @@ public class OrganizationService {
                 .planAssignedAt(org.getPlanAssignedAt())
                 .planAssignedBy(org.getPlanAssignedBy())
                 .planExpiresAt(org.getPlanExpiresAt())
+                .billingManagedBy(org.getBilling() != null && org.getBilling().getManagedBy() != null
+                        ? org.getBilling().getManagedBy().name() : null)
+                .billingStatus(org.getBilling() != null ? org.getBilling().getStatus() : null)
+                .stripeSubscriptionId(org.getBilling() != null ? org.getBilling().getSubscriptionId() : null)
                 .defaultMaxUsers(plan.defaultMaxUsers)
                 .defaultMaxDocsPerMonth(plan.defaultMaxDocsPerMonth)
                 .defaultMaxStorageMb(plan.defaultMaxStorageMb)

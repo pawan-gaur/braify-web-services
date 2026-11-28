@@ -267,6 +267,10 @@ public class FileService {
      * @param sortBy       field to sort by (default: {@code createdAt})
      * @param sortDir      sort direction ("ASC" or "DESC", default: "DESC")
      */
+    /** Columns the file list may be sorted by. */
+    private static final java.util.Set<String> SORTABLE =
+            java.util.Set.of("createdAt", "originalFilename", "fileSizeBytes", "fileSizeMb", "documentType", "status", "updatedAt");
+
     public FileListResponse listFiles(String orgId,
                                       int page,
                                       int size,
@@ -275,32 +279,30 @@ public class FileService {
                                       String keyword,
                                       String sortBy,
                                       String sortDir) {
-        int   cappedSize  = Math.min(size, 100);
-        Sort  sort        = Sort.by("DESC".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC,
-                                    sortBy != null ? sortBy : "createdAt");
-        Pageable pageable = PageRequest.of(page, cappedSize, sort);
+        int   cappedSize  = Math.min(Math.max(size, 1), 100);
+        String sortField  = SORTABLE.contains(sortBy) ? sortBy : "createdAt";
+        Sort  sort        = Sort.by("DESC".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC, sortField);
+        Pageable pageable = PageRequest.of(Math.max(page, 0), cappedSize, sort);
 
-        Page<OrgFile> resultPage;
-
+        // One query with every filter combined (keyword, type and status used to be either/or, so
+        // e.g. a search silently ignored the type and status picked in the UI).
+        Criteria c = Criteria.where("organizationId").is(orgId);
+        OrgFile.FileStatus fs = status != null && !status.isBlank() ? parseFileStatus(status) : null;
+        c = fs != null && fs != OrgFile.FileStatus.DELETED ? c.and("status").is(fs) : c.and("status").ne(OrgFile.FileStatus.DELETED);
+        OrgFile.DocumentType dt = documentType != null && !documentType.isBlank() ? parseDocumentType(documentType) : null;
+        if (dt != null) c = c.and("documentType").is(dt);
         if (keyword != null && !keyword.isBlank()) {
-            resultPage = fileRepository.searchByOrganizationId(orgId, keyword.trim(), pageable);
-        } else if (documentType != null && !documentType.isBlank()) {
-            OrgFile.DocumentType dt = parseDocumentType(documentType);
-            resultPage = (dt != null)
-                    ? fileRepository.findByOrganizationIdAndDocumentTypeAndStatusNot(
-                            orgId, dt, OrgFile.FileStatus.DELETED, pageable)
-                    : fileRepository.findByOrganizationIdAndStatusNot(
-                            orgId, OrgFile.FileStatus.DELETED, pageable);
-        } else if (status != null && !status.isBlank()) {
-            OrgFile.FileStatus fs = parseFileStatus(status);
-            resultPage = (fs != null)
-                    ? fileRepository.findByOrganizationIdAndStatus(orgId, fs, pageable)
-                    : fileRepository.findByOrganizationIdAndStatusNot(
-                            orgId, OrgFile.FileStatus.DELETED, pageable);
-        } else {
-            resultPage = fileRepository.findByOrganizationIdAndStatusNot(
-                    orgId, OrgFile.FileStatus.DELETED, pageable);
+            // Literal match — characters like "(" used to break the regex (500).
+            String rx = java.util.regex.Pattern.quote(keyword.trim());
+            c = new Criteria().andOperator(c, new Criteria().orOperator(
+                    Criteria.where("originalFilename").regex(rx, "i"),
+                    Criteria.where("description").regex(rx, "i"),
+                    Criteria.where("tags").regex(rx, "i")));
         }
+        Query q = Query.query(c);
+        long total = mongoTemplate.count(q, OrgFile.class);
+        List<OrgFile> rows = mongoTemplate.find(Query.of(q).with(pageable), OrgFile.class);
+        Page<OrgFile> resultPage = new org.springframework.data.domain.PageImpl<>(rows, pageable, total);
 
         List<FileUploadResponse> items = resultPage.getContent()
                 .stream()

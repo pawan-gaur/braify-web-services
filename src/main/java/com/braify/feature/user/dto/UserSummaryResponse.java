@@ -25,6 +25,8 @@ public class UserSummaryResponse {
     private LocalDateTime lastLoginAt;      // newest session start
     private LocalDateTime lastActiveAt;     // newest session use
     private long activeSessions;
+    /** Set while the account is locked by too many wrong passwords. */
+    private LocalDateTime lockedUntil;
 
     // ── Work ────────────────────────────────────────────────────────────────
     private long pdfTemplates;

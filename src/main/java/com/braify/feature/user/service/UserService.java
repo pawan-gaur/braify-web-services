@@ -87,9 +87,13 @@ public class UserService {
 
     public UserResponse create(UserRequest req, AppUser currentUser) {
         log.info("Creating user email='{}' role='{}' by '{}'", req.getEmail(), req.getRole(), currentUser.getEmail());
-        if (userRepository.findByEmail(req.getEmail()).isPresent()) {
-            log.warn("User creation rejected — email already registered: '{}'", req.getEmail());
-            throw new RuntimeException("Email already registered: " + req.getEmail());
+        // Emails are stored lower-case and checked case-insensitively: "Jane@x.com" and "jane@x.com"
+        // used to become two accounts, which then broke sign-in for both.
+        String email = req.getEmail() == null ? null : req.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        if (email == null || email.isBlank()) throw new IllegalArgumentException("Email is required");
+        if (!userRepository.findByEmailIgnoreCase(email).isEmpty()) {
+            log.warn("User creation rejected — email already registered: '{}'", email);
+            throw new IllegalStateException("A user with this email already exists: " + email);
         }
 
         // Role from request; falls back to the platform default when omitted.
@@ -115,6 +119,9 @@ public class UserService {
         // Use provided password or generate a random one (invite flow)
         boolean sendInvite = req.isSendInvite();
         boolean explicitPassword = req.getPassword() != null && !req.getPassword().isBlank();
+        // No invitation and no password = an account nobody can ever sign in to.
+        if (!sendInvite && !explicitPassword)
+            throw new IllegalArgumentException("Send an invitation or set a password — otherwise the user can't sign in.");
         String rawPassword = explicitPassword ? req.getPassword() : UUID.randomUUID().toString();
 
         // Enforce platform password policy only for admin-provided passwords;
@@ -127,7 +134,7 @@ public class UserService {
         boolean mustChange = sendInvite || (explicitPassword && forceChange);
 
         AppUser user = AppUser.builder()
-                .email(req.getEmail())
+                .email(email)
                 .password(passwordEncoder.encode(rawPassword))
                 .passwordChangedAt(explicitPassword ? java.time.LocalDateTime.now() : null)
                 .firstName(req.getFirstName())
@@ -235,8 +242,8 @@ public class UserService {
         assertSameOrg(currentUser, user.getOrganizationId());
         assertCanManage(currentUser, user);
 
-        if (!user.isMustChangePassword()) {
-            throw new RuntimeException("This user has already accepted their invitation");
+        if (!invitePending(user)) {
+            throw new IllegalStateException("This user has already set a password — they can use Forgot password.");
         }
 
         emailInviteService.sendInvite(user, currentUser.getId());
@@ -286,6 +293,85 @@ public class UserService {
                 AuditLog.Action.ACTIVATED, AuditLog.ResourceType.USER,
                 0, null, currentUser.getEmail(), user.getOrganizationId());
         log.info("User '{}' enabled", id);
+    }
+
+    // ── Admin recovery actions ────────────────────────────────────────────────
+
+    /** Lost authenticator + recovery codes: clear 2FA (re-enrol at next sign-in if required) and sign out. */
+    public void resetMfa(String id, AppUser caller) {
+        AppUser user = manageable(id, caller);
+        user.setMfaEnabled(false);
+        user.setMfaSecret(null);
+        user.setMfaPendingSecret(null);
+        user.setMfaRecoveryCodes(new java.util.ArrayList<>());
+        user.setMfaEnrolledAt(null);
+        userRepository.save(user);
+        sessionService.revokeAllForUser(user.getId(), caller);
+        auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.MFA_DISABLED, AuditLog.ResourceType.USER,
+                0, Map.of("by", "admin reset"), caller.getEmail(), user.getOrganizationId());
+    }
+
+    /** Lifts a lockout from too many wrong passwords. */
+    public void unlock(String id, AppUser caller) {
+        AppUser user = manageable(id, caller);
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
+        userRepository.save(user);
+        auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.UPDATED, AuditLog.ResourceType.USER,
+                0, Map.of("action", "unlocked"), caller.getEmail(), user.getOrganizationId());
+    }
+
+    /** Ends all of a user's sessions (lost device, suspected compromise). @return sessions ended */
+    public int signOutEverywhere(String id, AppUser caller) {
+        AppUser user = manageable(id, caller);
+        int n = sessionService.revokeAllForUser(user.getId(), "Signed out by an administrator");
+        auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.SESSION_REVOKED, AuditLog.ResourceType.USER,
+                0, Map.of("sessionsEnded", n), caller.getEmail(), user.getOrganizationId());
+        return n;
+    }
+
+    /**
+     * Offboarding: moves a user's e-sign documents and bulk batches to a colleague in the same org,
+     * who becomes their creator (and so can open the PDFs — PDF access is limited to the signing
+     * flow, so without this nobody could open a leaver's signed contracts). Org Admin / Platform
+     * Admin only. @return counts moved
+     */
+    public Map<String, Long> transferEsignOwnership(String fromId, String toId, AppUser caller) {
+        if (caller.getRole() != AppUser.Role.PLATFORM_ADMIN && caller.getRole() != AppUser.Role.ORG_ADMIN)
+            throw new AccessDeniedException("Only an Org Admin can transfer documents.");
+        if (toId == null || toId.isBlank() || toId.equals(fromId))
+            throw new IllegalArgumentException("Choose a different colleague to receive the documents.");
+        AppUser from = userRepository.findById(fromId).orElseThrow(() -> new RuntimeException("User not found"));
+        AppUser to   = userRepository.findById(toId).orElseThrow(() -> new RuntimeException("User not found"));
+        assertSameOrg(caller, from.getOrganizationId());
+        if (from.getOrganizationId() == null || !from.getOrganizationId().equals(to.getOrganizationId()))
+            throw new IllegalArgumentException("Documents can only move to someone in the same organisation.");
+        if (!to.isActive() || to.getRole() == AppUser.Role.SIGNER)
+            throw new IllegalArgumentException("The receiving user must be an active member of the organisation.");
+
+        Query byCreator = Query.query(Criteria.where("createdBy").is(fromId).and("orgId").is(from.getOrganizationId()));
+        org.springframework.data.mongodb.core.query.Update move =
+                new org.springframework.data.mongodb.core.query.Update().set("createdBy", toId);
+        long docs    = mongoTemplate.updateMulti(byCreator, move, com.braify.feature.esign.model.ESignDocument.class).getModifiedCount();
+        long batches = mongoTemplate.updateMulti(byCreator, move, com.braify.feature.esign.model.ESignBulkBatch.class).getModifiedCount();
+
+        auditLogService.log(from.getId(), from.getEmail(), AuditLog.Action.UPDATED, AuditLog.ResourceType.USER, 0,
+                Map.of("action", "esign ownership transferred", "to", to.getEmail(), "documents", docs, "batches", batches),
+                caller.getEmail(), from.getOrganizationId());
+        log.info("Transferred {} e-sign document(s) and {} batch(es) from '{}' to '{}'", docs, batches, from.getEmail(), to.getEmail());
+        return Map.of("documents", docs, "batches", batches);
+    }
+
+    private AppUser manageable(String id, AppUser caller) {
+        AppUser user = userRepository.findById(id).orElseThrow(() -> new RuntimeException("User not found"));
+        assertSameOrg(caller, user.getOrganizationId());
+        assertCanManage(caller, user);
+        return user;
+    }
+
+    /** Invited but never set a password (vs. mustChangePassword from an expired / admin-set password). */
+    public static boolean invitePending(AppUser u) {
+        return u.isMustChangePassword() && u.getPasswordChangedAt() == null;
     }
 
     /**
@@ -403,6 +489,7 @@ public class UserService {
                 .organizationName(orgName)
                 .active(u.isActive())
                 .mustChangePassword(u.isMustChangePassword())
+                .invitePending(invitePending(u))
                 .profilePicture(u.avatarUrl())
                 .bio(u.getBio())
                 .createdAt(u.getCreatedAt())

@@ -29,7 +29,7 @@ public class OrgFeatureAccessService {
     public static final Duration TTL = Duration.ofSeconds(30);
 
     /** {@code usable} = active and not deleted (a missing {@code active} field counts as active). */
-    record OrgFlags(List<String> features, Map<String, List<String>> featureRoleAccess, boolean usable) {}
+    record OrgFlags(List<String> features, Map<String, List<String>> featureRoleAccess, boolean usable, boolean mfaRequired) {}
 
     private final MongoTemplate mongoTemplate;
     private final TtlCache<String, Optional<OrgFlags>> cache = new TtlCache<>(TTL, 10_000);
@@ -63,13 +63,19 @@ public class OrgFeatureAccessService {
         return cache.get(orgId, this::load).map(OrgFlags::usable).orElse(false);
     }
 
+    /** The org's own 2FA policy is REQUIRED (the platform-wide requirement is checked separately). */
+    public boolean orgRequiresMfa(String orgId) {
+        if (orgId == null) return false;
+        return cache.get(orgId, this::load).map(OrgFlags::mfaRequired).orElse(false);
+    }
+
     public void evict(String orgId) { if (orgId != null) cache.invalidate(orgId); }
 
     public void evictAll() { cache.clear(); }
 
     private Optional<OrgFlags> load(String orgId) {
         Query q = Query.query(Criteria.where("_id").is(orgId));
-        q.fields().include("features", "branding.featureRoleAccess", "active", "deleted");
+        q.fields().include("features", "branding.featureRoleAccess", "active", "deleted", "mfaPolicy");
         // Raw document: the lifecycle flags are read as stored, so an org document without an
         // "active" field is never mistaken for a deactivated one.
         org.bson.Document raw = mongoTemplate.findOne(q, org.bson.Document.class,
@@ -78,7 +84,8 @@ public class OrgFeatureAccessService {
         Organization org = mongoTemplate.getConverter().read(Organization.class, raw);
         List<String> features = org.getFeatures() != null ? List.copyOf(org.getFeatures()) : List.of();
         Map<String, List<String>> fra = org.getBranding() != null ? org.getBranding().getFeatureRoleAccess() : null;
-        return Optional.of(new OrgFlags(features, fra, usable(raw)));
+        boolean mfaRequired = org.getMfaPolicy() == Organization.MfaPolicy.REQUIRED;
+        return Optional.of(new OrgFlags(features, fra, usable(raw), mfaRequired));
     }
 
     /** Active unless explicitly false; usable unless also explicitly deleted. */

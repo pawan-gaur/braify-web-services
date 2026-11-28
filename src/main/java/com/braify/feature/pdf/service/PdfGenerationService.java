@@ -202,7 +202,7 @@ public class PdfGenerationService {
     public byte[] generate(Template template, Map<String, Object> data, OrgBranding branding, String chargeOrgId) throws Exception {
         // Enforce monthly document quota
         quotaService.checkAndIncrementDocs(chargeOrgId);
-        return render(template, data, branding);
+        return render(template, data, branding, chargeOrgId);
     }
 
     /**
@@ -210,14 +210,30 @@ public class PdfGenerationService {
      * and e-sign documents rendered from a template (those count once, as an e-sign send).
      */
     public byte[] preview(Template template, Map<String, Object> data, OrgBranding branding) throws Exception {
-        return render(template, data, branding);
+        return render(template, data, branding, template.getOrganizationId());
     }
 
-    private byte[] render(Template template, Map<String, Object> data, OrgBranding branding) throws Exception {
+    /**
+     * The builder / Generate-page preview: free, but stamped "PREVIEW" on every page so it can't
+     * stand in for a generated document (it bypassed the monthly document quota). Globals come from
+     * {@code viewerOrgId} — the org previewing, which for a shared template isn't the owner.
+     */
+    public byte[] previewWatermarked(Template template, Map<String, Object> data, OrgBranding branding,
+                                     String viewerOrgId) throws Exception {
+        return watermark(render(template, data, branding, viewerOrgId), "PREVIEW");
+    }
+
+    /**
+     * @param globalsOrgId whose global placeholders fill the gaps — the org generating the
+     *                     document (for a shared template that's the receiver, not the owner)
+     */
+    private byte[] render(Template template, Map<String, Object> data, OrgBranding branding,
+                          String globalsOrgId) throws Exception {
 
         // Layer org-level global placeholders under the caller-supplied data
         // (explicit non-blank values win; globals fill everything else).
-        Map<String, Object> merged = globalPlaceholderService.mergeForOrg(template.getOrganizationId(), data);
+        Map<String, Object> merged = globalPlaceholderService.mergeForOrg(
+                globalsOrgId != null ? globalsOrgId : template.getOrganizationId(), data);
         String rawTemplate = template.getHtmlContent();
         String html        = inlineStoredImages(placeholderService.replacePlaceholders(rawTemplate, merged));
 
@@ -443,5 +459,37 @@ public class PdfGenerationService {
                    .replace("<", "&lt;")
                    .replace(">", "&gt;")
                    .replace("\"", "&quot;");
+    }
+
+    /** Large, light diagonal text across every page (stays selectable-proof: drawn as page content). */
+    static byte[] watermark(byte[] pdf, String text) throws java.io.IOException {
+        try (org.apache.pdfbox.pdmodel.PDDocument doc =
+                     org.apache.pdfbox.pdmodel.PDDocument.load(new java.io.ByteArrayInputStream(pdf))) {
+            var font = org.apache.pdfbox.pdmodel.font.PDType1Font.HELVETICA_BOLD;
+            var gs = new org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState();
+            gs.setNonStrokingAlphaConstant(0.12f);
+            for (org.apache.pdfbox.pdmodel.PDPage page : doc.getPages()) {
+                var box = page.getMediaBox();
+                float size = Math.min(box.getWidth(), box.getHeight()) / 5f;
+                float width = font.getStringWidth(text) / 1000f * size;
+                try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page,
+                        org.apache.pdfbox.pdmodel.PDPageContentStream.AppendMode.APPEND, true, true)) {
+                    cs.setGraphicsStateParameters(gs);
+                    cs.setNonStrokingColor(0.55f, 0.1f, 0.1f);
+                    cs.beginText();
+                    cs.setFont(font, size);
+                    double angle = Math.atan2(box.getHeight(), box.getWidth());
+                    float cx = box.getLowerLeftX() + box.getWidth() / 2f, cy = box.getLowerLeftY() + box.getHeight() / 2f;
+                    var m = org.apache.pdfbox.util.Matrix.getRotateInstance(angle, cx, cy);
+                    m.translate(-width / 2f, -size / 3f);
+                    cs.setTextMatrix(m);
+                    cs.showText(text);
+                    cs.endText();
+                }
+            }
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
     }
 }

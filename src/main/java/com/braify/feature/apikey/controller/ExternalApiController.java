@@ -195,7 +195,8 @@ public class ExternalApiController {
                             .relatedId(template.getId())
                             .build(),
                     () -> emailDispatcher.sendHtmlEmail(
-                            orgId, to, resolvedSubject, rendered.html(), rendered.placeholders()));
+                            orgId, to, resolvedSubject, rendered.html(), rendered.placeholders(),
+                            com.braify.feature.email.service.EmailTemplateService.senderName(template)));
 
             return ResponseEntity.ok(Map.of(
                     "success",   true,

@@ -135,11 +135,17 @@ public class EmailTemplateService {
 
         Map<String, Object> changes = buildChanges(existing, incoming);
 
+        // A Platform Admin editing a system template: keep it across deploys (the seeder used to
+        // overwrite every edit on the next restart).
+        if (existing.getType() == com.braify.shared.TemplateType.INTERNAL) existing.setCustomized(true);
+
         existing.setName(incoming.getName());
         existing.setDescription(incoming.getDescription());
         existing.setSubject(incoming.getSubject());
         existing.setPreviewText(incoming.getPreviewText());
         existing.setFromName(incoming.getFromName());
+        existing.setCategory(blankToNull(incoming.getCategory()));
+        existing.setTags(blankToNull(incoming.getTags()));
         existing.setHtmlContent(incoming.getHtmlContent());
         existing.setCssContent(incoming.getCssContent());
         existing.setGjsData(incoming.getGjsData());
@@ -185,6 +191,8 @@ public class EmailTemplateService {
         copy.setSubject(src.getSubject());
         copy.setPreviewText(src.getPreviewText());
         copy.setFromName(src.getFromName());
+        copy.setCategory(src.getCategory());
+        copy.setTags(src.getTags());
         copy.setHtmlContent(src.getHtmlContent());
         copy.setCssContent(src.getCssContent());
         copy.setPlaceholders(src.getPlaceholders());
@@ -302,8 +310,26 @@ public class EmailTemplateService {
     public Rendered renderForSend(EmailTemplate template, String sendingOrgId, Map<String, ?> values) {
         Map<String, Object> overrides = values != null ? new LinkedHashMap<>(values) : null;
         return new Rendered(
-                cssInliner.inline(template.getHtmlContent(), template.getCssContent()),
+                withPreheader(cssInliner.inline(template.getHtmlContent(), template.getCssContent()), template.getPreviewText()),
                 globalPlaceholderService.mergeForOrg(sendingOrgId, overrides));
+    }
+
+    /** The template's "From name", or null for the org / provider default. */
+    public static String senderName(EmailTemplate t) {
+        return t.getFromName() != null && !t.getFromName().isBlank() ? t.getFromName().trim() : null;
+    }
+
+    /**
+     * Adds the inbox preview line (preheader): a hidden block at the start of the body that mail
+     * clients show next to the subject. The template's "Preview text" was stored but never sent.
+     */
+    public static String withPreheader(String html, String previewText) {
+        if (previewText == null || previewText.isBlank() || html == null) return html;
+        String text = previewText.trim().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        String block = "<div style=\"display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;"
+                + "opacity:0;overflow:hidden;mso-hide:all;\">" + text + "</div>";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<body[^>]*>", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(html);
+        return m.find() ? html.substring(0, m.end()) + block + html.substring(m.end()) : block + html;
     }
 
     public SendEmailResponse sendEmail(String id, SendEmailRequest req, AppUser caller) {
@@ -344,7 +370,7 @@ public class EmailTemplateService {
                                 .createdBy(caller.getId())
                                 .build(),
                         () -> emailDispatcher.sendHtmlEmail(
-                                sendingOrgId, req.getTo(), finalSubject, finalHtml, placeholders));
+                                sendingOrgId, req.getTo(), finalSubject, finalHtml, placeholders, senderName(template)));
 
         // Audit the send event
         auditLogService.log(
@@ -389,5 +415,9 @@ public class EmailTemplateService {
         out.put(field, Map.of(
                 "from", oldVal != null ? oldVal : "",
                 "to",   newVal != null ? newVal : ""));
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 }

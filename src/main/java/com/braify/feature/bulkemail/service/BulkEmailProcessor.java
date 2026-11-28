@@ -336,8 +336,8 @@ public class BulkEmailProcessor {
             }
 
             // 5. Send — open pixel / tracked links / unsubscribe injected on the final HTML.
-            String senderName = (job.getOrgName() != null && !job.getOrgName().isBlank())
-                    ? job.getOrgName() : job.getEmailTemplateName();
+            String senderName = job.getFromName() != null && !job.getFromName().isBlank() ? job.getFromName()
+                    : (job.getOrgName() != null && !job.getOrgName().isBlank()) ? job.getOrgName() : job.getEmailTemplateName();
             String trackingId = r.getTrackingId();
             java.util.function.UnaryOperator<String> tracking =
                     (trackingId != null && !trackingId.isBlank())

@@ -107,7 +107,9 @@ public class DashboardService {
         var fEmail        = async(() -> kpiEmail(isPlatformAdmin, orgId));
         var fInvites      = async(() -> kpiPendingInvites(isPlatformAdmin, orgId));
 
-        var fEmailsSent   = async(() -> sumLong("bulk_email_jobs", "sentCount",     "orgId",          isPlatformAdmin ? null : orgId));
+        // Every email sent (single, API, bulk, e-sign, system) — the same source as the Usage page.
+        // (Was bulk campaigns only.)
+        var fEmailsSent   = async(() -> emailsSent(isPlatformAdmin ? null : orgId));
         var fBulkJobs     = async(() -> countDocs("bulk_email_jobs",                "orgId",          isPlatformAdmin ? null : orgId));
         var fPdfsGen      = async(() -> sumLong("org_usage",        "docsGenerated", "organizationId", isPlatformAdmin ? null : orgId));
         var fFiles        = async(() -> filesCount(isPlatformAdmin, orgId));
@@ -291,21 +293,20 @@ public class DashboardService {
         return Math.round(n.doubleValue() / 3_600_000.0 * 10.0) / 10.0;   // ms → hours, 1 d.p.
     }
 
+    /**
+     * Documents opened by a signer at least once (viewedAt is set on the first open). This used to
+     * count LINK_OPENED events — every open of every link — so "viewed" could exceed "sent".
+     */
     private long esignViewed(boolean admin, String orgId) {
-        if (admin) {
-            return auditEventRepo.countByEvent(ESignAuditEvent.EventType.LINK_OPENED);
-        }
-        // Left as two indexed queries on purpose: ESignAuditEvent has no orgId, and a $lookup
-        // would have to join esign_documents._id (stored as ObjectId) to the String
-        // documentId via $toString inside an $expr pipeline, which can't reliably use the
-        // documentId index (version-dependent) → a scan per document, slower than this.
-        // The alternative (scan every LINK_OPENED event platform-wide, then $lookup the org)
-        // grows with total platform traffic. ID-only projection — no PDF bytes are loaded.
-        List<String> docIds = esignRepo.findIdsByOrgId(orgId).stream()
-                .map(ESignDocument::getId)
-                .collect(Collectors.toList());
-        if (docIds.isEmpty()) return 0L;
-        return auditEventRepo.countByEventAndDocumentIdIn(ESignAuditEvent.EventType.LINK_OPENED, docIds);
+        Criteria c = Criteria.where("viewedAt").ne(null);
+        if (!admin) c = c.and("orgId").is(orgId);
+        return mongoTemplate.count(new Query(c), "esign_documents");
+    }
+
+    private long emailsSent(String orgId) {
+        Criteria c = Criteria.where("status").is(com.braify.feature.emaillog.model.EmailLog.Status.SENT.name());
+        if (orgId != null) c = c.and("orgId").is(orgId);
+        return mongoTemplate.count(new Query(c), "email_logs");
     }
 
     private Double esignDeclineRate(boolean admin, String orgId) {

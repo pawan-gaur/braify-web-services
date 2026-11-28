@@ -49,6 +49,7 @@ public class QuotaService {
     private final OrganizationRepository   orgRepo;
     private final MongoTemplate            mongoTemplate;
     private final AuditorAware<String>     auditorAware;
+    private final com.braify.feature.fileupload.repository.OrgFileUsageRepository fileUsageRepository;
 
     /** Current actor for audit fields on upserted usage docs (userId, "api-key:…", or "system"). */
     private String currentActor() {
@@ -358,13 +359,13 @@ public class QuotaService {
                 .currentUsers(users)
                 .currentDocsThisMonth(usage.getDocsGenerated())
                 .currentEsignThisMonth(usage.getEsignSent())
-                .currentStorageMb(usage.getStorageMb())
+                .currentStorageMb(activeStorageMb(orgId))
                 .currentApiCallsThisMonth(usage.getApiCalls())
                 .currentEmailsThisMonth(emailsThisMonth(orgId))
                 .currentSmsThisMonth(usage.getSmsSent())
                 .usersPercent(pct(users, cfg.getMaxUsers()))
                 .docsPercent(pct(usage.getDocsGenerated() + usage.getEsignSent(), cfg.getMaxDocsPerMonth()))
-                .storagePercent(pct(usage.getStorageMb(), cfg.getMaxStorageMb()))
+                .storagePercent(pct(activeStorageMb(orgId), cfg.getMaxStorageMb()))
                 .apiPercent(pct(usage.getApiCalls(), cfg.getMaxApiCallsPerMonth()))
                 .updatedAt(cfg.getUpdatedAt())
                 .updatedBy(cfg.getUpdatedBy())
@@ -413,7 +414,7 @@ public class QuotaService {
                     .active(org.isActive())
                     .users(users)
                     .docsThisMonth(usage.getDocsGenerated() + usage.getEsignSent())
-                    .storageMb(usage.getStorageMb())
+                    .storageMb(activeStorageMb(orgId))
                     .apiCallsThisMonth(usage.getApiCalls())
                     .emailsThisMonth(emailsByOrg.getOrDefault(orgId, 0L))
                     .maxUsers(cfg.getMaxUsers())
@@ -490,5 +491,14 @@ public class QuotaService {
     private static String monthLabel(int year, int month) {
         return Month.of(month).getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
                 + " '" + String.format("%02d", year % 100);
+    }
+
+    /**
+     * Storage in use: total size of the org's active files — the same figure the upload limit is
+     * enforced against (FileService) and the Files page shows. org_usage.storageMb is "MB uploaded
+     * this month" (resets monthly, never drops on delete), so it is not shown as storage used.
+     */
+    public long activeStorageMb(String orgId) {
+        return (long) Math.ceil(fileUsageRepository.sumActiveMb(orgId));
     }
 }
