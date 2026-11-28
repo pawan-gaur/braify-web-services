@@ -255,8 +255,10 @@ public class BulkEmailService {
                 .emailTemplateId(req.getEmailTemplateId())
                 .emailTemplateName(emailTemplate.getName())
                 .emailTemplateSubject(emailTemplate.getSubject())
-                .emailTemplateHtml(cssInliner.inline(
-                        emailTemplate.getHtmlContent(), emailTemplate.getCssContent()))
+                .emailTemplateHtml(com.braify.feature.email.service.EmailTemplateService.withPreheader(
+                        cssInliner.inline(emailTemplate.getHtmlContent(), emailTemplate.getCssContent()),
+                        emailTemplate.getPreviewText()))
+                .fromName(com.braify.feature.email.service.EmailTemplateService.senderName(emailTemplate))
                 .emailColumn(req.getEmailColumn())
                 .nameColumn(req.getNameColumn())
                 .columnMapping(req.getColumnMapping())
@@ -729,6 +731,7 @@ public class BulkEmailService {
                     .createdAt(LocalDateTime.now())
                     .orgId(src.getOrgId())
                     .orgName(src.getOrgName())
+                    .fromName(src.getFromName())
                     .label(label != null && !label.isBlank() ? label : defaultLabel)
                     .emailTemplateId(src.getEmailTemplateId())
                     .emailTemplateName(src.getEmailTemplateName())

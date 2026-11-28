@@ -55,6 +55,11 @@ public class EmailTemplate {
     /** "From" display name (e.g. "Eden Care Medical") */
     private String fromName;
 
+    /** Library grouping shown as the list's category tabs (e.g. Transactional, Marketing). */
+    private String category;
+    /** Comma-separated tags, as the builder edits them. */
+    private String tags;
+
     // ── Content (from GrapesJS) ───────────────────────────────────────────────
     private String htmlContent;
     private String cssContent;
