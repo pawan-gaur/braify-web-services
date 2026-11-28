@@ -88,7 +88,7 @@ public class EmailCounts {
     }
 
     /** When email logging began (oldest log row), or null if nothing was ever logged. */
-    LocalDateTime firstLogAt() {
+    public LocalDateTime firstLogAt() {
         Query q = new Query().with(Sort.by(Sort.Direction.ASC, "createdAt")).limit(1);
         q.fields().include("createdAt");
         EmailLog first = mongo.findOne(q, EmailLog.class, LOGS);

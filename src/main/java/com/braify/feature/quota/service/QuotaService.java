@@ -51,6 +51,8 @@ public class QuotaService {
     private final AuditorAware<String>     auditorAware;
     private final com.braify.feature.fileupload.repository.OrgFileUsageRepository fileUsageRepository;
     private final com.braify.feature.emaillog.service.EmailCounts emailCounts;
+    /** Daily billing ledger: mirrors every counter increment below (best-effort). */
+    private final com.braify.feature.invoicing.service.UsageLedger usageLedger;
 
     /** Current actor for audit fields on upserted usage docs (userId, "api-key:…", or "system"). */
     private String currentActor() {
@@ -181,6 +183,7 @@ public class QuotaService {
                 .append("$expr", new org.bson.Document("$lt", List.of(new org.bson.Document("$add", addends), limit)));
         OrgUsage updated = mongoTemplate.findAndModify(new org.springframework.data.mongodb.core.query.BasicQuery(filter),
                 new Update().inc(field, 1), FindAndModifyOptions.options().returnNew(true), OrgUsage.class);
+        if (updated != null) usageLedger.recordQuotaIncrement(orgId, field, 1);
         return updated != null;
     }
 
@@ -275,9 +278,10 @@ public class QuotaService {
     public void refundSms(String orgId) {
         if (orgId == null) return;
         LocalDate now = LocalDate.now();
-        mongoTemplate.updateFirst(Query.query(Criteria.where("organizationId").is(orgId)
+        long refunded = mongoTemplate.updateFirst(Query.query(Criteria.where("organizationId").is(orgId)
                         .and("year").is(now.getYear()).and("month").is(now.getMonthValue()).and("smsSent").gt(0)),
-                new Update().inc("smsSent", -1), OrgUsage.class);
+                new Update().inc("smsSent", -1), OrgUsage.class).getModifiedCount();
+        if (refunded > 0) usageLedger.recordQuotaIncrement(orgId, "smsSent", -1);
     }
 
     /**
@@ -464,6 +468,7 @@ public class QuotaService {
         mongoTemplate.findAndModify(q, u,
                 FindAndModifyOptions.options().upsert(true).returnNew(true),
                 OrgUsage.class);
+        usageLedger.recordQuotaIncrement(orgId, field, 1);
     }
 
     /** Returns a 0–100 percentage, or -1 when the limit is unlimited (-1). */
