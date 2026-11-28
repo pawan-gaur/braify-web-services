@@ -61,6 +61,7 @@ public class ESignDocumentService {
     private final ESignBulkBatchRepository      batchRepo;
     private final ESignSignatureFieldRepository fieldRepo;
     private final com.braify.security.OrgFeatureAccessService orgAccess;
+    private final ESignDocUpdates docUpdates;
     private final TemplateRepository            templateRepo;
     private final com.braify.feature.pdf.service.PdfGenerationService pdfGenerationService;
     private final ESignTokenService             tokenService;
@@ -573,8 +574,10 @@ public class ESignDocumentService {
                 .toList();
         boolean first = true;
         List<java.util.function.Supplier<Boolean>> sends = new ArrayList<>();
+        List<ESignDocument.Signatory> issued = new ArrayList<>();
         for (ESignDocument.Signatory s : pending) {
             String token = tokenService.issueSigningToken(doc, s, tokenValidDays);
+            issued.add(s);
             if (s.getInvitedAt() == null) s.setInvitedAt(LocalDateTime.now());
             final ESignDocument sendDoc = doc;
             final boolean includeCc = first;
@@ -583,7 +586,10 @@ public class ESignDocumentService {
             if (doc.getSigningMode() == ESignDocument.SigningMode.SEQUENTIAL) break; // only the active one
         }
         sendFanOut.runAll(sends);   // provider calls concurrently; mutations above stay on this thread
-        doc = docRepo.save(doc);
+        // Targeted writes (a whole-document save could undo a signature landing meanwhile).
+        docUpdates.set(docId, Map.of("sentAt", doc.getSentAt(), "tokenExpiresAt", doc.getTokenExpiresAt()));
+        for (ESignDocument.Signatory s : issued) docUpdates.setSignatoryToken(docId, s);
+        doc = reload(docId);
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -710,7 +716,9 @@ public class ESignDocumentService {
         String token = tokenService.issueSigningToken(doc, target, tokenValidDays);
         if (target.getInvitedAt() == null) target.setInvitedAt(LocalDateTime.now());
         boolean ok = emailService.sendSigningInvitation(doc, target.getName(), target.getEmail(), false, token);
-        doc = docRepo.save(doc);
+        docUpdates.set(docId, Map.of("sentAt", doc.getSentAt(), "tokenExpiresAt", doc.getTokenExpiresAt()));
+        docUpdates.setSignatoryToken(docId, target);
+        doc = reload(docId);
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -750,7 +758,7 @@ public class ESignDocumentService {
                                                 UserDetailsImpl principal, String ip, String ua) {
         ESignDocument doc = getAccessibleDoc(docId, principal);
         doc.setRemindersEnabled(enabled);
-        doc = docRepo.save(doc);
+        docUpdates.set(docId, Map.of("remindersEnabled", enabled));
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -792,8 +800,11 @@ public class ESignDocumentService {
             throw new IllegalStateException(
                     "Everyone still to sign has unsubscribed from reminders for this document.");
 
+        Map<String, Integer> countsBefore = reminderCounts(recipients);
+        Map<String, String> tokensBefore = tokenJtis(recipients);
         int sent = dispatchReminders(doc, recipients);
-        doc = docRepo.save(doc);
+        persistReminders(docId, recipients, countsBefore, tokensBefore);
+        doc = reload(docId);
 
         auditService.log(docId, principal.getUsername(),
                 ESignAuditEvent.ActorType.CREATOR,
@@ -843,16 +854,13 @@ public class ESignDocumentService {
                     .filter(s -> reminderDue(doc, s, policy, now))
                     .toList();
             boolean touched = !due.isEmpty();
-            if (touched) totalSent += dispatchReminders(doc, due);
             if (touched) {
-                // Targeted write of the only fields the reminder flow changes (per-signatory
-                // tokenJti / lastReminderAt / reminderCount) + updatedAt, which save() used to bump.
-                mongoTemplate.updateFirst(
-                        Query.query(Criteria.where("_id").is(doc.getId())),
-                        new org.springframework.data.mongodb.core.query.Update()
-                                .set("signatories", doc.getSignatories())
-                                .set("updatedAt", LocalDateTime.now()),
-                        ESignDocument.class);
+                Map<String, Integer> countsBefore = reminderCounts(due);
+                Map<String, String> tokensBefore = tokenJtis(due);
+                totalSent += dispatchReminders(doc, due);
+                // Per-signatory targeted writes. Writing back the whole signatories array (as
+                // before) could undo a signature submitted while the reminders were going out.
+                persistReminders(doc.getId(), due, countsBefore, tokensBefore);
                 auditService.log(doc.getId(), "system",
                         ESignAuditEvent.ActorType.SYSTEM,
                         ESignAuditEvent.EventType.DOCUMENT_SENT, null, null,
@@ -861,6 +869,33 @@ public class ESignDocumentService {
         }
         if (totalSent > 0) log.info("Automatic e-sign reminder sweep sent {} email(s)", totalSent);
         return totalSent;
+    }
+
+    private ESignDocument reload(String docId) {
+        return docRepo.findById(docId).orElseThrow(() -> new RuntimeException("Document not found: " + docId));
+    }
+
+    private static Map<String, Integer> reminderCounts(List<ESignDocument.Signatory> sigs) {
+        Map<String, Integer> m = new java.util.HashMap<>();
+        for (ESignDocument.Signatory x : sigs) m.put(x.getId(), x.getReminderCount());
+        return m;
+    }
+
+    private static Map<String, String> tokenJtis(List<ESignDocument.Signatory> sigs) {
+        Map<String, String> m = new java.util.HashMap<>();
+        for (ESignDocument.Signatory x : sigs) m.put(x.getId(), x.getTokenJti());
+        return m;
+    }
+
+    /** Saves what a reminder run changed on each signatory: the reminder (if sent) and a re-issued token. */
+    private void persistReminders(String docId, List<ESignDocument.Signatory> sigs,
+                                  Map<String, Integer> countsBefore, Map<String, String> tokensBefore) {
+        for (ESignDocument.Signatory x : sigs) {
+            if (x.getId() == null) continue;   // legacy single-signer document
+            boolean reminded = x.getReminderCount() > countsBefore.getOrDefault(x.getId(), 0);
+            if (reminded) docUpdates.recordReminder(docId, x);
+            else if (!java.util.Objects.equals(x.getTokenJti(), tokensBefore.get(x.getId()))) docUpdates.setSignatoryToken(docId, x);
+        }
     }
 
     /** Signatories who have not yet signed (SEQUENTIAL mode limits this to the current turn-holder). */
