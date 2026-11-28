@@ -76,8 +76,8 @@ public class PdfController {
                 .body(pdfBytes);
     }
 
-    @Operation(summary = "Preview PDF (no quota charge)",
-               description = "Same rendering as `/generate-pdf` but returns the PDF `inline` (for browser preview) and does **not** increment the monthly quota counter. " +
+    @Operation(summary = "Preview PDF (no quota charge, watermarked)",
+               description = "Same rendering as `/generate-pdf` but returns the PDF `inline` (for browser preview), stamped PREVIEW, and does **not** increment the monthly quota counter. " +
                              "Use this for the builder's real-time preview.\n\n" +
                              "Body: `{ templateId, data: { key: value, … } }`")
     @ApiResponse(responseCode = "200", description = "PDF binary inline (application/pdf)")
@@ -87,8 +87,10 @@ public class PdfController {
         log.debug("POST /api/preview-pdf templateId='{}'", request.getTemplateId());
         AppUser     caller   = getUser(auth);
         Template    template = templateService.findById(request.getTemplateId(), caller);   // VIEW share is enough
-        OrgBranding branding = resolveBranding(com.braify.feature.sharing.service.SharedTemplateAccess.chargeOrg(caller, template.getOrganizationId()));
-        byte[]      pdfBytes = pdfGenerationService.preview(template, request.getData(), branding);   // quota-free, as documented
+        String      viewerOrg = com.braify.feature.sharing.service.SharedTemplateAccess.chargeOrg(caller, template.getOrganizationId());
+        OrgBranding branding = resolveBranding(viewerOrg);
+        // Quota-free, so watermarked "PREVIEW" (unmarked previews were a free way round the document quota).
+        byte[]      pdfBytes = pdfGenerationService.previewWatermarked(template, request.getData(), branding, viewerOrg);
 
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"preview.pdf\"")

@@ -212,6 +212,28 @@ public class ESignDocumentService {
         return DocumentResponse.from(doc, List.of(), false);
     }
 
+    /**
+     * Renders a PDF template with {@code data} and stores it as an e-sign source file, returning its
+     * id (bulk e-sign: one call per row, then the row's sourceFileId). The PDF never round-trips
+     * through the browser and carries no "PREVIEW" mark; it counts once, when the document is sent.
+     */
+    public String renderTemplateSource(String templateId, Map<String, Object> data, UserDetailsImpl principal) {
+        if (templateId == null || templateId.isBlank()) throw new IllegalArgumentException("templateId is required");
+        boolean platformAdmin = principal.getAppUser().getRole() == AppUser.Role.PLATFORM_ADMIN;
+        Template tpl = (platformAdmin
+                ? templateRepo.findByIdAndDeletedFalse(templateId)
+                : templateRepo.findByIdAndOrganizationIdAndDeletedFalse(templateId, principal.getOrgId()))
+                .orElseThrow(() -> new IllegalArgumentException("Template not found: " + templateId));
+        byte[] pdf;
+        try {
+            pdf = pdfGenerationService.preview(tpl, data != null ? data : Map.of(), null);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not render template '" + tpl.getName() + "': " + e.getMessage(), e);
+        }
+        return storageService.store(principal.getOrgId(), com.braify.feature.storage.model.StoragePurpose.ESIGN_SOURCE,
+                pdf, tpl.getName() + ".pdf", "application/pdf", principal.getId()).getId();
+    }
+
     // ── Bulk Create + Send ───────────────────────────────────────────────────
 
     /**
