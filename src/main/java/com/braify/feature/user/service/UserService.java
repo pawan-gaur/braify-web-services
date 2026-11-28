@@ -87,9 +87,13 @@ public class UserService {
 
     public UserResponse create(UserRequest req, AppUser currentUser) {
         log.info("Creating user email='{}' role='{}' by '{}'", req.getEmail(), req.getRole(), currentUser.getEmail());
-        if (userRepository.findByEmail(req.getEmail()).isPresent()) {
-            log.warn("User creation rejected — email already registered: '{}'", req.getEmail());
-            throw new RuntimeException("Email already registered: " + req.getEmail());
+        // Emails are stored lower-case and checked case-insensitively: "Jane@x.com" and "jane@x.com"
+        // used to become two accounts, which then broke sign-in for both.
+        String email = req.getEmail() == null ? null : req.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        if (email == null || email.isBlank()) throw new IllegalArgumentException("Email is required");
+        if (!userRepository.findByEmailIgnoreCase(email).isEmpty()) {
+            log.warn("User creation rejected — email already registered: '{}'", email);
+            throw new IllegalStateException("A user with this email already exists: " + email);
         }
 
         // Role from request; falls back to the platform default when omitted.
@@ -115,6 +119,9 @@ public class UserService {
         // Use provided password or generate a random one (invite flow)
         boolean sendInvite = req.isSendInvite();
         boolean explicitPassword = req.getPassword() != null && !req.getPassword().isBlank();
+        // No invitation and no password = an account nobody can ever sign in to.
+        if (!sendInvite && !explicitPassword)
+            throw new IllegalArgumentException("Send an invitation or set a password — otherwise the user can't sign in.");
         String rawPassword = explicitPassword ? req.getPassword() : UUID.randomUUID().toString();
 
         // Enforce platform password policy only for admin-provided passwords;
@@ -127,7 +134,7 @@ public class UserService {
         boolean mustChange = sendInvite || (explicitPassword && forceChange);
 
         AppUser user = AppUser.builder()
-                .email(req.getEmail())
+                .email(email)
                 .password(passwordEncoder.encode(rawPassword))
                 .passwordChangedAt(explicitPassword ? java.time.LocalDateTime.now() : null)
                 .firstName(req.getFirstName())
@@ -235,8 +242,8 @@ public class UserService {
         assertSameOrg(currentUser, user.getOrganizationId());
         assertCanManage(currentUser, user);
 
-        if (!user.isMustChangePassword()) {
-            throw new RuntimeException("This user has already accepted their invitation");
+        if (!invitePending(user)) {
+            throw new IllegalStateException("This user has already set a password — they can use Forgot password.");
         }
 
         emailInviteService.sendInvite(user, currentUser.getId());
@@ -362,6 +369,11 @@ public class UserService {
         return user;
     }
 
+    /** Invited but never set a password (vs. mustChangePassword from an expired / admin-set password). */
+    public static boolean invitePending(AppUser u) {
+        return u.isMustChangePassword() && u.getPasswordChangedAt() == null;
+    }
+
     /**
      * Which roles a caller may give out (on create or role change). An Org Admin may appoint
      * co-Org Admins; an Admin only Users; a Platform Admin anything.
@@ -477,6 +489,7 @@ public class UserService {
                 .organizationName(orgName)
                 .active(u.isActive())
                 .mustChangePassword(u.isMustChangePassword())
+                .invitePending(invitePending(u))
                 .profilePicture(u.avatarUrl())
                 .bio(u.getBio())
                 .createdAt(u.getCreatedAt())

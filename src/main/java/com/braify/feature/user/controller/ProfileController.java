@@ -60,7 +60,7 @@ public class ProfileController {
         // Platform access policy: block self-editing when disabled (Platform Admins exempt).
         if (!platformSettingsService.getSettings().getAccess().isAllowProfileSelfEdit()
                 && me(auth).getRole() != AppUser.Role.PLATFORM_ADMIN) {
-            throw new RuntimeException("Profile editing has been disabled by your administrator.");
+            throw new org.springframework.security.access.AccessDeniedException("Profile editing has been disabled by your administrator.");
         }
 
         AppUser user = userRepository.findById(me(auth).getId())

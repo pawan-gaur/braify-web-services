@@ -74,7 +74,7 @@ public class OrganizationService {
      */
     public Organization create(OrganizationRequest req, String performedBy, String createdById) {
         if (orgRepository.existsByCode(req.getCode())) {
-            throw new RuntimeException("Code already taken: " + req.getCode());
+            throw new IllegalStateException("Code already taken: " + req.getCode());
         }
         Organization org = Organization.builder()
                 .name(req.getName())
@@ -266,7 +266,7 @@ public class OrganizationService {
         try {
             newPlan = SubscriptionPlan.valueOf(req.getSubscriptionPlan().toUpperCase());
         } catch (IllegalArgumentException e) {
-            throw new RuntimeException("Unknown subscription plan: " + req.getSubscriptionPlan());
+            throw new IllegalArgumentException("Unknown subscription plan: " + req.getSubscriptionPlan());
         }
 
         // A paying Stripe customer: a manual change here would keep charging them and make later
