@@ -98,10 +98,10 @@ public class UserService {
                 : platformSettingsService.getSettings().getAccess().getDefaultRole();
         AppUser.Role role = AppUser.Role.valueOf(roleStr);
 
-        // Only PLATFORM_ADMIN can create PLATFORM_ADMIN users
-        if (role == AppUser.Role.PLATFORM_ADMIN && currentUser.getRole() != AppUser.Role.PLATFORM_ADMIN) {
-            log.warn("User creation rejected — insufficient permissions for caller='{}' to create PLATFORM_ADMIN", currentUser.getEmail());
-            throw new RuntimeException("Insufficient permissions to create a Platform Admin");
+        // Callers can only create roles they're allowed to assign (an Admin can't mint an Org Admin).
+        if (!canAssignRole(currentUser.getRole(), role)) {
+            log.warn("User creation rejected — caller='{}' ({}) may not assign role {}", currentUser.getEmail(), currentUser.getRole(), role);
+            throw new AccessDeniedException("You can't create a user with the role " + role + ".");
         }
 
         // Determine organization
@@ -164,21 +164,60 @@ public class UserService {
         AppUser user = userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("User not found"));
         assertSameOrg(currentUser, user.getOrganizationId());
+        boolean self = user.getId().equals(currentUser.getId());
+        if (!self) assertCanManage(currentUser, user);
 
+        Map<String, Object> changes = new HashMap<>();
         user.setFirstName(req.getFirstName());
         user.setLastName(req.getLastName());
+
+        // Setting a password for someone else is a takeover vector — Platform Admin only
+        // (everyone else uses Resend invite / Forgot password). Own password: the profile page,
+        // which checks the current password.
         if (req.getPassword() != null && !req.getPassword().isBlank()) {
-            // Enforce platform password policy (length / complexity / re-use) + history.
+            if (self) throw new IllegalArgumentException("Change your own password from your profile.");
+            if (currentUser.getRole() != AppUser.Role.PLATFORM_ADMIN)
+                throw new AccessDeniedException("Only a Platform Admin can set another user's password — use Resend invite or Forgot password instead.");
             passwordPolicyService.applyNewPassword(user, req.getPassword());
-            // Set by someone else (an admin): no longer proof of mailbox ownership.
-            if (!user.getId().equals(currentUser.getId())) user.setPasswordMailboxVerified(false);
+            user.setPasswordMailboxVerified(false);   // known to the admin → not proof of mailbox ownership
+            changes.put("password", "set by platform admin");
         }
+
+        // Role change (was silently ignored before).
+        boolean accessChanged = false;
+        if (req.getRole() != null && !req.getRole().isBlank() && !req.getRole().equals(user.getRole().name())) {
+            if (self) throw new IllegalArgumentException("You can't change your own role.");
+            AppUser.Role newRole;
+            try { newRole = AppUser.Role.valueOf(req.getRole()); }
+            catch (IllegalArgumentException e) { throw new IllegalArgumentException("Unknown role: " + req.getRole()); }
+            if (!canAssignRole(currentUser.getRole(), newRole))
+                throw new AccessDeniedException("You can't give a user the role " + newRole + ".");
+            if (user.getRole() == AppUser.Role.ORG_ADMIN) assertNotLastOrgAdmin(user);
+            changes.put("role", Map.of("from", user.getRole().name(), "to", newRole.name()));
+            user.setRole(newRole);
+            accessChanged = true;
+        }
+
+        // Moving a user to another organisation — Platform Admin only.
+        String newOrg = req.getOrganizationId();
+        if (currentUser.getRole() == AppUser.Role.PLATFORM_ADMIN && newOrg != null && !newOrg.isBlank()
+                && !newOrg.equals(user.getOrganizationId())) {
+            if (user.getRole() == AppUser.Role.ORG_ADMIN) assertNotLastOrgAdmin(user);
+            if (!orgRepository.existsById(newOrg)) throw new IllegalArgumentException("Organisation not found");
+            if (user.isActive()) quotaService.checkUserCount(newOrg);
+            changes.put("organizationId", Map.of("from", String.valueOf(user.getOrganizationId()), "to", newOrg));
+            user.setOrganizationId(newOrg);
+            accessChanged = true;
+        }
+
         UserResponse response = toResponse(userRepository.save(user));
+        // New role / org takes effect on the next sign-in; end current sessions so nothing stale lingers.
+        if (accessChanged) sessionService.revokeAllForUser(user.getId(), currentUser);
 
         auditLogService.log(
                 user.getId(), user.getEmail(),
                 AuditLog.Action.UPDATED, AuditLog.ResourceType.USER,
-                0, null, currentUser.getEmail(), user.getOrganizationId());
+                0, changes.isEmpty() ? null : changes, currentUser.getEmail(), user.getOrganizationId());
 
         log.info("User '{}' updated", id);
         return response;
@@ -215,6 +254,7 @@ public class UserService {
                 .orElseThrow(() -> new RuntimeException("User not found"));
         assertSameOrg(currentUser, user.getOrganizationId());
         assertCanManage(currentUser, user);
+        if (user.getRole() == AppUser.Role.ORG_ADMIN) assertNotLastOrgAdmin(user);
 
         user.setActive(false);
         userRepository.save(user);
@@ -235,6 +275,8 @@ public class UserService {
                 .orElseThrow(() -> new RuntimeException("User not found"));
         assertSameOrg(currentUser, user.getOrganizationId());
         assertCanManage(currentUser, user);
+        // Re-enabling takes a seat again.
+        if (!user.isActive()) quotaService.checkUserCount(user.getOrganizationId());
 
         user.setActive(true);
         userRepository.save(user);
@@ -247,23 +289,47 @@ public class UserService {
     }
 
     /**
-     * Ensures the caller has sufficient role authority over the target user.
-     * PLATFORM_ADMIN can manage anyone. Others can only manage users with a
-     * strictly lower role rank.
+     * Which roles a caller may give out (on create or role change). An Org Admin may appoint
+     * co-Org Admins; an Admin only Users; a Platform Admin anything.
      */
-    private void assertCanManage(AppUser caller, AppUser target) {
-        if (caller.getRole() == AppUser.Role.PLATFORM_ADMIN) return;
-        if (caller.getId().equals(target.getId())) {
-            throw new RuntimeException("You cannot enable/disable your own account");
-        }
-        int callerRank = roleRank(caller.getRole());
-        int targetRank = roleRank(target.getRole());
-        if (targetRank >= callerRank) {
-            throw new RuntimeException("Insufficient permissions to manage this user");
-        }
+    static boolean canAssignRole(AppUser.Role caller, AppUser.Role role) {
+        if (caller == null || role == null) return false;
+        return switch (caller) {
+            case PLATFORM_ADMIN -> true;
+            case ORG_ADMIN      -> role == AppUser.Role.ORG_ADMIN || role == AppUser.Role.ADMIN || role == AppUser.Role.USER;
+            case ADMIN          -> role == AppUser.Role.USER;
+            default             -> false;
+        };
     }
 
-    private int roleRank(AppUser.Role role) {
+    /**
+     * Whether {@code caller} may edit / enable / disable {@code target}: Platform Admin anyone;
+     * Org Admin anyone in their org including other Org Admins (an org must be able to remove a
+     * departed owner); others only lower ranks. Never yourself.
+     */
+    static boolean canManage(AppUser caller, AppUser target) {
+        if (caller.getRole() == AppUser.Role.PLATFORM_ADMIN) return true;
+        if (caller.getId() != null && caller.getId().equals(target.getId())) return false;
+        if (target.getRole() == AppUser.Role.PLATFORM_ADMIN) return false;
+        if (caller.getRole() == AppUser.Role.ORG_ADMIN) return true;
+        return roleRank(target.getRole()) < roleRank(caller.getRole());
+    }
+
+    private void assertCanManage(AppUser caller, AppUser target) {
+        if (canManage(caller, target)) return;
+        if (caller.getId() != null && caller.getId().equals(target.getId()))
+            throw new IllegalArgumentException("You can't change your own account here.");
+        throw new AccessDeniedException("You don't have permission to manage this user.");
+    }
+
+    /** An organisation must keep at least one active Org Admin. */
+    private void assertNotLastOrgAdmin(AppUser orgAdmin) {
+        if (orgAdmin.getOrganizationId() == null || !orgAdmin.isActive()) return;
+        long active = userRepository.countByOrganizationIdAndRoleAndActiveTrue(orgAdmin.getOrganizationId(), AppUser.Role.ORG_ADMIN);
+        if (active <= 1) throw new IllegalStateException("This is the organisation's only Org Admin. Make someone else Org Admin first.");
+    }
+
+    private static int roleRank(AppUser.Role role) {
         return switch (role) {
             case PLATFORM_ADMIN -> 4;
             case ORG_ADMIN      -> 3;
