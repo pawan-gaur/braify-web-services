@@ -10,6 +10,7 @@ public class SigningLinkException extends RuntimeException {
         EXPIRED,        // link expired / superseded, document still awaiting this signer
         ALREADY_SIGNED, // this signer (or the whole document) is already signed/completed
         CANCELLED,      // the sender cancelled/voided the document
+        REMOVED,        // the sender removed this signer from the document
         INVALID         // token can't be decoded, or the document no longer exists
     }
 

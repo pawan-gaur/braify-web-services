@@ -268,6 +268,28 @@ public class ESignCreatorController {
         return ResponseEntity.ok(doc);
     }
 
+    @PostMapping("/{id}/signatories/{signatoryId}/remove")
+    @Operation(summary = "Remove a signatory who hasn't signed",
+               description = "Body (optional): { reason }. Revokes their links; they can no longer open, sign, view or "
+                           + "download the document. Their fields are dropped. Completes the document when everyone "
+                           + "left has signed; in sequential mode invites the next signer if it was their turn.")
+    public ResponseEntity<DocumentResponse> removeSignatory(@PathVariable String id, @PathVariable String signatoryId,
+                                                            @RequestBody(required = false) java.util.Map<String, String> body,
+                                                            @AuthenticationPrincipal UserDetailsImpl principal,
+                                                            HttpServletRequest http) {
+        return ResponseEntity.ok(documentService.removeSignatory(id, signatoryId,
+                body != null ? body.get("reason") : null, principal, extractIp(http), http.getHeader("User-Agent")));
+    }
+
+    @PostMapping("/{id}/signatories/{signatoryId}/restore")
+    @Operation(summary = "Restore a removed signatory (sends them a fresh signing link)")
+    public ResponseEntity<DocumentResponse> restoreSignatory(@PathVariable String id, @PathVariable String signatoryId,
+                                                             @AuthenticationPrincipal UserDetailsImpl principal,
+                                                             HttpServletRequest http) {
+        return ResponseEntity.ok(documentService.restoreSignatory(id, signatoryId, principal,
+                extractIp(http), http.getHeader("User-Agent")));
+    }
+
     @Operation(summary = "Send a signing reminder now",
                description = "Immediately emails a reminder to every signatory who still needs to sign. Ignores the " +
                              "automatic schedule and the per-document opt-out (a person explicitly asked), but only works " +

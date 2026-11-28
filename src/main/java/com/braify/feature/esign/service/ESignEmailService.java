@@ -280,6 +280,7 @@ public class ESignEmailService implements InternalTemplateProvider {
         if (sigs != null && !sigs.isEmpty()) {
             for (ESignDocument.Signatory s : sigs) {
                 if (s.getEmail() == null || s.getEmail().isBlank()) continue;
+                if (s.getStatus() == ESignDocument.SignatoryStatus.REMOVED) continue;   // removed by the sender: no copy
                 if (!sent.add(s.getEmail().trim().toLowerCase())) continue;
                 boolean ok = sendCompletionTo(s.getEmail().trim(), s.getName(), subject, doc, verifyLink, orgName,
                         signedPdfBytes, filename);
