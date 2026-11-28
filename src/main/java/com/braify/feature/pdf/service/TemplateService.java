@@ -1,5 +1,6 @@
 package com.braify.feature.pdf.service;
 
+import org.springframework.security.access.AccessDeniedException;
 import com.braify.feature.user.model.AppUser;
 import com.braify.feature.audit.model.AuditLog;
 import com.braify.feature.audit.service.AuditLogService;
@@ -24,6 +25,7 @@ public class TemplateService {
     private final PlaceholderService      placeholderService;
     private final TemplateVersionService  versionService;
     private final AuditLogService         auditLogService;
+    private final com.braify.feature.sharing.service.SharedTemplateAccess sharedAccess;
 
     // ── Read ─────────────────────────────────────────────────────────────────
 
@@ -31,14 +33,30 @@ public class TemplateService {
     public List<Template> findAll(AppUser currentUser) {
         log.debug("findAll templates for user='{}' org='{}'", currentUser.getEmail(), currentUser.getOrganizationId());
         if (currentUser.getRole() == AppUser.Role.PLATFORM_ADMIN) {
-            return templateRepository.findByDeletedFalseOrderByUpdatedAtDesc();
+            return templateRepository.findSummariesByDeletedFalse();
         }
-        return templateRepository.findByOrganizationIdAndDeletedFalseOrderByUpdatedAtDesc(
-                currentUser.getOrganizationId());
+        return templateRepository.findSummariesByOrganizationId(currentUser.getOrganizationId());
     }
 
-    /** Throws if the template is deleted, not found, or inaccessible to the user. */
+    /**
+     * Throws if the template is deleted, not found, or inaccessible to the user. A template shared
+     * with the user's org (VIEW / USE) is readable too — mutations still require ownership.
+     */
     public Template findById(String id, AppUser currentUser) {
+        try {
+            return findOwned(id, currentUser);
+        } catch (RuntimeException notOwned) {
+            if (currentUser.getOrganizationId() != null
+                    && sharedAccess.grant(id, com.braify.feature.sharing.model.SharedTemplate.TemplateType.TEMPLATE,
+                            currentUser.getOrganizationId()).isPresent()) {
+                return templateRepository.findByIdAndDeletedFalse(id).orElseThrow(() -> notOwned);
+            }
+            throw notOwned;
+        }
+    }
+
+    /** Like {@link #findById} but only for the owning org (or a Platform Admin) — no shares. */
+    public Template findOwned(String id, AppUser currentUser) {
         log.debug("findById template id='{}' user='{}'", id, currentUser.getEmail());
         if (currentUser.getRole() == AppUser.Role.PLATFORM_ADMIN) {
             return templateRepository.findByIdAndDeletedFalse(id)
@@ -258,7 +276,7 @@ public class TemplateService {
     private void assertAccess(AppUser user, String resourceOrgId) {
         if (user.getRole() == AppUser.Role.PLATFORM_ADMIN) return;
         if (resourceOrgId != null && !resourceOrgId.equals(user.getOrganizationId())) {
-            throw new RuntimeException("Access denied");
+            throw new AccessDeniedException("Access denied");
         }
     }
 

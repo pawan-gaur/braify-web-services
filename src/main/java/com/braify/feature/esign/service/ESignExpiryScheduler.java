@@ -23,33 +23,39 @@ import java.util.Map;
 public class ESignExpiryScheduler {
 
     private final ESignTokenService       tokenService;
+    private final com.braify.shared.SchedulerLock schedulerLock;
+    private final ESignEvents             esignEvents;
     private final ESignDocumentRepository docRepo;
     private final ESignAuditService       auditService;
 
     @Scheduled(fixedDelay = 3_600_000) // every 1 hour
     public void expireTokensAndDocuments() {
-        // 1. Revoke stale JWT records
-        int revokedTokens = tokenService.expireStaleTokens();
-        if (revokedTokens > 0)
-            log.info("[ESignExpiry] Revoked {} stale signing tokens", revokedTokens);
+        // Only one node runs this per interval (multi-instance safe).
+        schedulerLock.runLocked("esign-expiry", java.time.Duration.ofMinutes(55), () -> {
+            // 1. Revoke stale JWT records
+            int revokedTokens = tokenService.expireStaleTokens();
+            if (revokedTokens > 0)
+                log.info("[ESignExpiry] Revoked {} stale signing tokens", revokedTokens);
 
-        // 2. Mark documents as EXPIRED
-        // Use a targeted query instead of findAll() — the previous findAll() loaded
-        // every document including embedded PDF byte arrays into JVM heap on every tick.
-        List<ESignDocument> toExpire = docRepo.findByStatusInAndTokenExpiresAtBefore(
-                List.of(ESignDocument.Status.PENDING,
-                        ESignDocument.Status.IN_REVIEW,
-                        ESignDocument.Status.PARTIALLY_SIGNED),
-                LocalDateTime.now());
+            // 2. Mark documents as EXPIRED
+            // Use a targeted query instead of findAll() — the previous findAll() loaded
+            // every document including embedded PDF byte arrays into JVM heap on every tick.
+            List<ESignDocument> toExpire = docRepo.findByStatusInAndTokenExpiresAtBefore(
+                    List.of(ESignDocument.Status.PENDING,
+                            ESignDocument.Status.IN_REVIEW,
+                            ESignDocument.Status.PARTIALLY_SIGNED),
+                    LocalDateTime.now());
 
-        toExpire.forEach(doc -> {
-            doc.setStatus(ESignDocument.Status.EXPIRED);
-            docRepo.save(doc);
-            auditService.log(doc.getId(), "SYSTEM",
-                    ESignAuditEvent.ActorType.SYSTEM,
-                    ESignAuditEvent.EventType.LINK_EXPIRED, null, null,
-                    Map.of("expiredAt", LocalDateTime.now().toString()));
-            log.info("[ESignExpiry] Document {} marked EXPIRED", doc.getId());
+            toExpire.forEach(doc -> {
+                doc.setStatus(ESignDocument.Status.EXPIRED);
+                docRepo.save(doc);
+                auditService.log(doc.getId(), "SYSTEM",
+                        ESignAuditEvent.ActorType.SYSTEM,
+                        ESignAuditEvent.EventType.LINK_EXPIRED, null, null,
+                        Map.of("expiredAt", LocalDateTime.now().toString()));
+                log.info("[ESignExpiry] Document {} marked EXPIRED", doc.getId());
+                esignEvents.expired(doc);
+            });
         });
     }
 }

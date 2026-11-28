@@ -1,0 +1,12 @@
+# Installed to /etc/nginx/sites-enabled/00-catch-all by ops/server-setup.sh
+# (the __CERT__/__KEY__ placeholders are filled from the braify.com server block).
+# Any request whose Host is not a Braify domain — the bare IP, stray domains, scanners —
+# is redirected to https://braify.com.
+server {
+    listen 80 default_server;
+    listen 443 ssl default_server;
+    server_name _;
+    ssl_certificate     __CERT__;
+    ssl_certificate_key __KEY__;
+    return 301 https://braify.com$request_uri;
+}

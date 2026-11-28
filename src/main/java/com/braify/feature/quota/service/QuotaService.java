@@ -58,8 +58,8 @@ public class QuotaService {
     // ── Plan defaults ─────────────────────────────────────────────────────────
 
     /**
-     * Called when a subscription plan is assigned.
-     * Upserts the OrgQuotaConfig with the plan's default limits.
+     * Platform Admin assigns a plan: limits become the plan's defaults and any custom
+     * override is cleared (the admin chose the plan explicitly).
      */
     public void resetToDefaults(String orgId, SubscriptionPlan plan) {
         OrgQuotaConfig config = quotaConfigRepo.findByOrganizationId(orgId)
@@ -68,9 +68,40 @@ public class QuotaService {
         config.setMaxDocsPerMonth(plan.defaultMaxDocsPerMonth);
         config.setMaxStorageMb(plan.defaultMaxStorageMb);
         config.setMaxApiCallsPerMonth(plan.defaultMaxApiCallsPerMonth);
+        config.setMaxSmsPerMonth(plan.defaultMaxSmsPerMonth);
+        config.setOverridden(false);
         config.setUpdatedBy("plan-assignment");
         quotaConfigRepo.save(config);
         log.info("Reset quota config for org '{}' to plan '{}'", orgId, plan);
+    }
+
+    /**
+     * Automatic plan change (Stripe subscription, trial start / expiry). Without a Platform Admin
+     * override this equals {@link #resetToDefaults}; with one, each custom limit is kept unless
+     * the new plan's default is higher (a paying customer never ends up below their plan).
+     */
+    public void applyPlanDefaults(String orgId, SubscriptionPlan plan) {
+        OrgQuotaConfig config = quotaConfigRepo.findByOrganizationId(orgId).orElse(null);
+        if (config == null || !config.isOverridden()) { resetToDefaults(orgId, plan); return; }
+        config.setMaxUsers((int) atLeast(config.getMaxUsers(), plan.defaultMaxUsers));
+        config.setMaxDocsPerMonth((int) atLeast(config.getMaxDocsPerMonth(), plan.defaultMaxDocsPerMonth));
+        config.setMaxStorageMb(atLeast(config.getMaxStorageMb(), plan.defaultMaxStorageMb));
+        config.setMaxApiCallsPerMonth((int) atLeast(config.getMaxApiCallsPerMonth(), plan.defaultMaxApiCallsPerMonth));
+        config.setMaxSmsPerMonth((int) atLeast(smsLimit(config), plan.defaultMaxSmsPerMonth));
+        config.setUpdatedBy("plan-change (override kept)");
+        quotaConfigRepo.save(config);
+        log.info("Plan '{}' applied to org '{}' keeping its custom quota override", plan, orgId);
+    }
+
+    /** Monthly SMS allowance; configs from before SMS limits existed get the Professional default. */
+    public static int smsLimit(OrgQuotaConfig cfg) {
+        return cfg.getMaxSmsPerMonth() != null ? cfg.getMaxSmsPerMonth() : SubscriptionPlan.PROFESSIONAL.defaultMaxSmsPerMonth;
+    }
+
+    /** The larger of two limits, where -1 means unlimited. */
+    private static long atLeast(long current, long planDefault) {
+        if (current == -1 || planDefault == -1) return -1;
+        return Math.max(current, planDefault);
     }
 
     /**
@@ -83,6 +114,8 @@ public class QuotaService {
         config.setMaxDocsPerMonth(req.getMaxDocsPerMonth());
         config.setMaxStorageMb(req.getMaxStorageMb());
         config.setMaxApiCallsPerMonth(req.getMaxApiCallsPerMonth());
+        if (req.getMaxSmsPerMonth() != null) config.setMaxSmsPerMonth(req.getMaxSmsPerMonth());
+        config.setOverridden(true);
         config.setUpdatedBy(performedBy);
         return quotaConfigRepo.save(config);
     }
@@ -114,18 +147,55 @@ public class QuotaService {
      */
     public void checkAndIncrementDocs(String orgId) {
         if (orgId == null) return;
-        OrgQuotaConfig cfg = getConfig(orgId);
-        if (cfg.getMaxDocsPerMonth() == -1) {
-            incrementField(orgId, "docsGenerated");
-            return;
-        }
+        incrementDocsPool(orgId, "docsGenerated");
+    }
 
-        OrgUsage current = getCurrentUsage(orgId);
-        long total = current.getDocsGenerated() + current.getEsignSent();
-        if (total >= cfg.getMaxDocsPerMonth()) {
-            throw new QuotaExceededException("Monthly documents", cfg.getMaxDocsPerMonth(), total);
+    /**
+     * Docs and e-sign sends share {@code maxDocsPerMonth}. The limit check and the increment are
+     * one conditional findAndModify ({@code $expr: docsGenerated + esignSent < max}), so parallel
+     * requests can't overshoot the limit.
+     */
+    private void incrementDocsPool(String orgId, String field) {
+        int max = getConfig(orgId).getMaxDocsPerMonth();
+        if (max == -1) { incrementField(orgId, field); return; }
+        if (!incrementIfBelow(orgId, field, max, "docsGenerated", "esignSent")) {
+            OrgUsage current = getCurrentUsage(orgId);
+            throw new QuotaExceededException("Monthly documents", max, current.getDocsGenerated() + current.getEsignSent());
         }
-        incrementField(orgId, "docsGenerated");
+    }
+
+    /**
+     * Atomically increments {@code field} on this month's usage row only while the sum of
+     * {@code countedFields} is below {@code limit}. Returns false (nothing changed) at the limit.
+     */
+    boolean incrementIfBelow(String orgId, String field, long limit, String... countedFields) {
+        LocalDate now = LocalDate.now();
+        ensureUsageRow(orgId, now);
+        List<Object> addends = new ArrayList<>();
+        for (String f : countedFields) addends.add(new org.bson.Document("$ifNull", List.of("$" + f, 0)));
+        org.bson.Document filter = new org.bson.Document("organizationId", orgId)
+                .append("year", now.getYear())
+                .append("month", now.getMonthValue())
+                .append("$expr", new org.bson.Document("$lt", List.of(new org.bson.Document("$add", addends), limit)));
+        OrgUsage updated = mongoTemplate.findAndModify(new org.springframework.data.mongodb.core.query.BasicQuery(filter),
+                new Update().inc(field, 1), FindAndModifyOptions.options().returnNew(true), OrgUsage.class);
+        return updated != null;
+    }
+
+    /** Creates this month's usage row if missing (idempotent; the unique index stops duplicates). */
+    private void ensureUsageRow(String orgId, LocalDate now) {
+        Query q = Query.query(Criteria.where("organizationId").is(orgId)
+                .and("year").is(now.getYear()).and("month").is(now.getMonthValue()));
+        Update u = new Update()
+                .setOnInsert("organizationId", orgId)
+                .setOnInsert("year", now.getYear())
+                .setOnInsert("month", now.getMonthValue())
+                .setOnInsert("createdBy", currentActor());
+        try {
+            mongoTemplate.upsert(q, u, OrgUsage.class);
+        } catch (org.springframework.dao.DuplicateKeyException ignored) {
+            // a parallel request created it first
+        }
     }
 
     /**
@@ -166,24 +236,46 @@ public class QuotaService {
      */
     public void checkAndIncrementEsign(String orgId) {
         if (orgId == null) return;
-        OrgQuotaConfig cfg = getConfig(orgId);
-        if (cfg.getMaxDocsPerMonth() == -1) {
-            incrementField(orgId, "esignSent");
-            return;
-        }
+        incrementDocsPool(orgId, "esignSent");
+    }
 
-        OrgUsage current = getCurrentUsage(orgId);
-        long total = current.getDocsGenerated() + current.getEsignSent();
-        if (total >= cfg.getMaxDocsPerMonth()) {
-            throw new QuotaExceededException("Monthly documents", cfg.getMaxDocsPerMonth(), total);
-        }
-        incrementField(orgId, "esignSent");
+    /**
+     * Counts one external API call if the org is under its monthly allowance (atomic).
+     *
+     * @return {@code null} when the call is allowed (and counted), otherwise a user-facing message
+     */
+    public String tryConsumeApiCall(String orgId) {
+        int limit = getConfig(orgId).getMaxApiCallsPerMonth();
+        if (limit == -1) { incrementField(orgId, "apiCalls"); return null; }
+        if (incrementIfBelow(orgId, "apiCalls", limit, "apiCalls")) return null;
+        return "Monthly API call limit reached (" + limit + "/" + limit + "). Upgrade your plan for more.";
+    }
+
+    /**
+     * Counts one SMS if the org is under its monthly SMS allowance (atomic).
+     *
+     * @return true when the SMS may be sent (and was counted)
+     */
+    public boolean tryConsumeSms(String orgId) {
+        if (orgId == null) return true;
+        int limit = smsLimit(getConfig(orgId));
+        if (limit == -1) { incrementField(orgId, "smsSent"); return true; }
+        return incrementIfBelow(orgId, "smsSent", limit, "smsSent");
     }
 
     /** Fire-and-forget API call counter increment — no enforcement. */
     public void incrementApiCall(String orgId) {
         if (orgId == null) return;
         incrementField(orgId, "apiCalls");
+    }
+
+    /** Returns one SMS to the allowance after a send that the provider rejected. */
+    public void refundSms(String orgId) {
+        if (orgId == null) return;
+        LocalDate now = LocalDate.now();
+        mongoTemplate.updateFirst(Query.query(Criteria.where("organizationId").is(orgId)
+                        .and("year").is(now.getYear()).and("month").is(now.getMonthValue()).and("smsSent").gt(0)),
+                new Update().inc("smsSent", -1), OrgUsage.class);
     }
 
     /**
@@ -213,6 +305,19 @@ public class QuotaService {
     }
 
     // ── Read ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Read-only check of the monthly API-call allowance (-1 = unlimited). Returns a user-facing
+     * message when the limit is reached, otherwise {@code null}.
+     */
+    public String apiCallLimitMessage(String orgId) {
+        int limit = getConfig(orgId).getMaxApiCallsPerMonth();
+        if (limit == -1) return null;
+        long used = getCurrentUsage(orgId).getApiCalls();
+        return used >= limit
+                ? "Monthly API call limit reached (" + used + "/" + limit + "). Upgrade your plan for more."
+                : null;
+    }
 
     public OrgQuotaConfig getConfig(String orgId) {
         return quotaConfigRepo.findByOrganizationId(orgId)
@@ -248,12 +353,15 @@ public class QuotaService {
                 .maxDocsPerMonth(cfg.getMaxDocsPerMonth())
                 .maxStorageMb(cfg.getMaxStorageMb())
                 .maxApiCallsPerMonth(cfg.getMaxApiCallsPerMonth())
+                .maxSmsPerMonth(smsLimit(cfg))
+                .overridden(cfg.isOverridden())
                 .currentUsers(users)
                 .currentDocsThisMonth(usage.getDocsGenerated())
                 .currentEsignThisMonth(usage.getEsignSent())
                 .currentStorageMb(usage.getStorageMb())
                 .currentApiCallsThisMonth(usage.getApiCalls())
                 .currentEmailsThisMonth(emailsThisMonth(orgId))
+                .currentSmsThisMonth(usage.getSmsSent())
                 .usersPercent(pct(users, cfg.getMaxUsers()))
                 .docsPercent(pct(usage.getDocsGenerated() + usage.getEsignSent(), cfg.getMaxDocsPerMonth()))
                 .storagePercent(pct(usage.getStorageMb(), cfg.getMaxStorageMb()))
@@ -276,6 +384,7 @@ public class QuotaService {
                         .esignSent(u.getEsignSent())
                         .storageMb(u.getStorageMb())
                         .apiCalls(u.getApiCalls())
+                        .smsSent(u.getSmsSent())
                         .build())
                 .collect(Collectors.toList());
     }

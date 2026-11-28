@@ -40,7 +40,9 @@ import java.util.Map;
 @Document(collection = "audit_logs")
 @CompoundIndexes({
     // Dominant read: org-scoped feed sorted newest-first (dashboard + audit page)
-    @CompoundIndex(name = "idx_org_timestamp", def = "{'organizationId':1,'timestamp':-1}")
+    @CompoundIndex(name = "idx_org_timestamp", def = "{'organizationId':1,'timestamp':-1}"),
+    // USER-role audit page + stats filter on the caller's id, sorted newest-first
+    @CompoundIndex(name = "idx_user_timestamp", def = "{'performedByUserId':1,'timestamp':-1}")
 })
 public class AuditLog {
 
@@ -177,7 +179,7 @@ public class AuditLog {
 
     // ── Compliance fields ─────────────────────────────────────────────────────
 
-    /** Client IP address.  X-Forwarded-For aware; picks the first hop. */
+    /** Client IP address.  Proxy-aware (see ClientIp): X-Real-IP, else the last X-Forwarded-For hop. */
     private String ipAddress;
 
     /** HTTP User-Agent header of the requesting client. */

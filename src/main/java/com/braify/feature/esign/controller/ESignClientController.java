@@ -30,6 +30,7 @@ import java.util.Map;
 public class ESignClientController {
 
     private final ESignClientService clientService;
+    private final com.braify.feature.esign.service.ESignStorageService esignStorage;
 
     @Operation(summary = "Open document for signing",
                description = "Validates the signing token, transitions the document to IN_REVIEW on first open, " +
@@ -186,17 +187,13 @@ public class ESignClientController {
         return ResponseEntity.ok()
                 .header("Content-Type", ct)
                 .header("Content-Disposition", "attachment; filename=\"" + sanitize(att.getFileName()) + "\"")
-                .body(att.getData());
+                .body(esignStorage.attachmentBytes(att));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private String extractIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) return xff.split(",")[0].trim();
-        String xri = request.getHeader("X-Real-IP");
-        if (xri != null && !xri.isBlank()) return xri.trim();
-        return request.getRemoteAddr();
+        return com.braify.shared.ClientIp.of(request);
     }
 
     private String sanitize(String name) {

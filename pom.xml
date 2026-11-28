@@ -96,10 +96,6 @@
         </dependency>
 
         <!-- Thymeleaf for email templates (optional but nice) -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-thymeleaf</artifactId>
-        </dependency>
 
         <!-- JJWT 0.12.x -->
         <dependency>
@@ -123,7 +119,7 @@
         <dependency>
             <groupId>com.resend</groupId>
             <artifactId>resend-java</artifactId>
-            <version>LATEST</version>
+            <version>4.29.0</version>
         </dependency>
 
         <!-- TOTP (RFC 6238) for MFA / 2FA — secret generation, code verification, QR -->

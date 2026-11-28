@@ -191,6 +191,17 @@ public class GlobalExceptionHandler {
                 .body(errorBody(HttpStatus.FORBIDDEN, ex.getMessage()));
     }
 
+    /** Plan doesn't include the feature — client shows an upgrade prompt. */
+    @ExceptionHandler(com.braify.feature.billing.UpgradeRequiredException.class)
+    public ResponseEntity<Map<String, Object>> handleUpgradeRequired(com.braify.feature.billing.UpgradeRequiredException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("status",    HttpStatus.FORBIDDEN.value());
+        body.put("reason",    "UPGRADE_REQUIRED");
+        body.put("message",   ex.getMessage());
+        body.put("timestamp", Instant.now().toString());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
+    }
+
     /** Signer inbox opened by a session that hasn't proven the mailbox — client offers the code step. */
     @ExceptionHandler(com.braify.feature.signer.EmailVerificationRequiredException.class)
     public ResponseEntity<Map<String, Object>> handleEmailVerificationRequired(
@@ -201,6 +212,73 @@ public class GlobalExceptionHandler {
         body.put("message",   ex.getMessage());
         body.put("timestamp", Instant.now().toString());
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
+    }
+
+    /**
+     * Explicit status set by a controller (e.g. the external file API's 413 / 415 / 422 / 429).
+     * Must be declared: {@link ResponseStatusException} extends {@link RuntimeException}, whose
+     * handler would otherwise rewrite it to 404 / 500.
+     */
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public ResponseEntity<Map<String, Object>> handleResponseStatus(
+            org.springframework.web.server.ResponseStatusException ex) {
+        HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
+        if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
+        if (status.is5xxServerError()) log.error("ResponseStatusException {}: {}", status.value(), ex.getReason(), ex);
+        else log.warn("ResponseStatusException {}: {}", status.value(), ex.getReason());
+        return ResponseEntity.status(status).body(errorBody(status, ex.getReason()));
+    }
+
+    /** Multipart upload over spring.servlet.multipart.max-file-size / max-request-size. */
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleMaxUpload(
+            org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+        log.warn("Upload rejected — too large: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(errorBody(HttpStatus.PAYLOAD_TOO_LARGE, "The file is too large to upload (max 10 MB)."));
+    }
+
+    /**
+     * Unparseable request body: broken multipart (bots POSTing junk to /api/auth/*) or malformed JSON.
+     * A client error, so 400 — not a 500 with a stack trace in the logs.
+     * {@link org.springframework.web.multipart.MaxUploadSizeExceededException} keeps its own 413 handler (more specific).
+     */
+    @ExceptionHandler({
+            org.springframework.web.multipart.MultipartException.class,
+            org.springframework.http.converter.HttpMessageNotReadableException.class
+    })
+    public ResponseEntity<Map<String, Object>> handleUnreadableBody(Exception ex) {
+        log.warn("Malformed request body: {}", ex.getMessage());
+        return ResponseEntity.badRequest().body(errorBody(HttpStatus.BAD_REQUEST, "Malformed request body"));
+    }
+
+    /**
+     * Framework-level client errors that carry their own status: wrong HTTP method (405, with Allow header),
+     * unsupported Content-Type (415), missing parameter / part (400), unknown path (404).
+     * They are not RuntimeExceptions, so without this they would fall through to the catch-all 500.
+     */
+    @ExceptionHandler({
+            org.springframework.web.HttpRequestMethodNotSupportedException.class,
+            org.springframework.web.HttpMediaTypeNotSupportedException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class,
+            org.springframework.web.multipart.support.MissingServletRequestPartException.class,
+            org.springframework.web.servlet.resource.NoResourceFoundException.class
+    })
+    public ResponseEntity<Map<String, Object>> handleFrameworkClientError(Exception ex) {
+        org.springframework.web.ErrorResponse er = (org.springframework.web.ErrorResponse) ex;
+        HttpStatus status = HttpStatus.resolve(er.getStatusCode().value());
+        if (status == null) status = HttpStatus.BAD_REQUEST;
+        log.warn("{} {}", status.value(), ex.getMessage());
+        return ResponseEntity.status(status).headers(er.getHeaders()).body(errorBody(status, ex.getMessage()));
+    }
+
+    /** Bad path/query parameter, e.g. an unknown enum value. */
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex) {
+        String msg = "Invalid value '" + ex.getValue() + "' for parameter '" + ex.getName() + "'";
+        log.warn(msg);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(HttpStatus.BAD_REQUEST, msg));
     }
 
     /** Resource not found — RuntimeException thrown by services. */

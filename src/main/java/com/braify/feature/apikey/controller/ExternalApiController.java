@@ -52,6 +52,7 @@ public class ExternalApiController {
     private final QuotaService            quotaService;
     private final EmailDispatcher         emailDispatcher;
     private final com.braify.feature.emaillog.service.EmailLogService emailLogService;
+    private final com.braify.feature.esign.repository.ESignDocumentRepository esignDocumentRepository;
 
     // ── Principal helper ──────────────────────────────────────────────────────
 
@@ -190,7 +191,7 @@ public class ExternalApiController {
                             .relatedId(template.getId())
                             .build(),
                     () -> emailDispatcher.sendHtmlEmail(
-                            to, resolvedSubject, template.getHtmlContent(), data));
+                            orgId, to, resolvedSubject, template.getHtmlContent(), data));
 
             return ResponseEntity.ok(Map.of(
                     "success",   true,
@@ -223,19 +224,59 @@ public class ExternalApiController {
     // ── E-Sign endpoints ──────────────────────────────────────────────────────
 
     /**
-     * Lists e-sign documents for the caller's organisation.
+     * Lists e-sign documents for the caller's organisation, newest first.
      *
-     * <p>GET /api/external/esign/documents
-     *
-     * TODO: Implement once ESignDocumentRepository exposes a findByOrgIdOrderByCreatedAtDesc
-     *       method that filters by non-deleted status. For now this stub returns 501.
+     * <p>GET /api/external/esign/documents?page=0&size=20&status=COMPLETED
      */
     @GetMapping("/esign/documents")
     @Operation(summary = "List e-sign documents",
-               description = "Returns e-sign documents belonging to the caller's organisation.")
-    public ResponseEntity<Void> listEsignDocuments() {
-        // TODO: Implement when ESignDocumentRepository has the necessary query method
-        return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED).build();
+               description = "Paginated e-sign documents of the caller's organisation, newest first. "
+                       + "Optional `status` filter (DRAFT, PENDING, IN_REVIEW, PARTIALLY_SIGNED, SIGNED, COMPLETED, EXPIRED, CANCELLED). "
+                       + "Returns `{ content, page, size, totalElements, totalPages }`.")
+    public Map<String, Object> listEsignDocuments(@RequestParam(defaultValue = "0") int page,
+                                                  @RequestParam(defaultValue = "20") int size,
+                                                  @RequestParam(required = false) String status) {
+        ApiKeyPrincipal principal = getPrincipal();
+        var pageable = org.springframework.data.domain.PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
+        org.springframework.data.domain.Page<com.braify.feature.esign.model.ESignDocument> docs;
+        if (status != null && !status.isBlank()) {
+            com.braify.feature.esign.model.ESignDocument.Status st;
+            try { st = com.braify.feature.esign.model.ESignDocument.Status.valueOf(status.trim().toUpperCase()); }
+            catch (IllegalArgumentException e) { throw new IllegalArgumentException("Unknown status: " + status); }
+            docs = esignDocumentRepository.findByOrgIdAndStatusOrderByCreatedAtDesc(principal.orgId(), st, pageable);
+        } else {
+            docs = esignDocumentRepository.findByOrgIdOrderByCreatedAtDesc(principal.orgId(), pageable);
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("content", docs.getContent().stream().map(ExternalApiController::esignSummary).toList());
+        out.put("page", docs.getNumber());
+        out.put("size", docs.getSize());
+        out.put("totalElements", docs.getTotalElements());
+        out.put("totalPages", docs.getTotalPages());
+        return out;
+    }
+
+    /** Public shape of a document for API clients — no tokens, storage keys or internal fields. */
+    private static Map<String, Object> esignSummary(com.braify.feature.esign.model.ESignDocument d) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("id", d.getId());
+        m.put("title", d.getTitle());
+        m.put("status", d.getStatus() != null ? d.getStatus().name() : null);
+        m.put("createdAt", d.getCreatedAt());
+        m.put("sentAt", d.getSentAt());
+        m.put("completedAt", d.getCompletedAt());
+        m.put("expiresAt", d.getTokenExpiresAt());
+        m.put("bulkBatchId", d.getBulkBatchId());
+        m.put("signatories", d.getSignatories() == null ? List.of() : d.getSignatories().stream().map(s -> {
+            Map<String, Object> sm = new java.util.LinkedHashMap<>();
+            sm.put("name", s.getName());
+            sm.put("email", s.getEmail());
+            sm.put("signingOrder", s.getSigningOrder());
+            sm.put("status", s.getStatus() != null ? s.getStatus().name() : null);
+            sm.put("signedAt", s.getSignedAt());
+            return sm;
+        }).toList());
+        return m;
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

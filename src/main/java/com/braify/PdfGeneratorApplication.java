@@ -21,6 +21,11 @@ public class PdfGeneratorApplication {
         // frontend's UTC-aware parsing (parseUtc / 'Z' suffix) then double-shifts
         // the time by +5:30.
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        // SSRF / DNS rebinding: OutboundTargetGuard resolves a tenant URL and checks the
+        // addresses, then the HTTP client resolves it again to connect. Pinning the JVM's
+        // positive DNS cache (ignoring the record's TTL) makes the second lookup return the
+        // addresses that were checked, so a TTL-0 record can't switch to an internal IP in between.
+        java.security.Security.setProperty("networkaddress.cache.ttl", "60");
         SpringApplication.run(PdfGeneratorApplication.class, args);
     }
 }

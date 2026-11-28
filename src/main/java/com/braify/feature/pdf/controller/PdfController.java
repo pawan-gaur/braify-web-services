@@ -31,6 +31,7 @@ public class PdfController {
     private final TemplateService         templateService;
     private final PdfGenerationService    pdfGenerationService;
     private final OrganizationRepository  orgRepository;
+    private final com.braify.feature.sharing.service.SharedTemplateAccess sharedAccess;
 
     private AppUser getUser(Authentication auth) {
         return ((UserDetailsImpl) auth.getPrincipal()).getAppUser();
@@ -55,9 +56,14 @@ public class PdfController {
     public ResponseEntity<byte[]> generatePdf(@Valid @RequestBody PdfRequest request,
                                                Authentication auth) throws Exception {
         log.info("POST /api/generate-pdf templateId='{}' by '{}'", request.getTemplateId(), getUser(auth).getEmail());
-        Template    template = templateService.findById(request.getTemplateId(), getUser(auth));
-        OrgBranding branding = resolveBranding(template.getOrganizationId());
-        byte[]      pdfBytes = pdfGenerationService.generate(template, request.getData(), branding);
+        AppUser     caller   = getUser(auth);
+        Template    template = templateService.findById(request.getTemplateId(), caller);
+        sharedAccess.requireUse(template.getId(), com.braify.feature.sharing.model.SharedTemplate.TemplateType.TEMPLATE,
+                template.getOrganizationId(), caller);
+        // A shared template is generated for (quota + branding of) the caller's org.
+        String      orgId    = com.braify.feature.sharing.service.SharedTemplateAccess.chargeOrg(caller, template.getOrganizationId());
+        OrgBranding branding = resolveBranding(orgId);
+        byte[]      pdfBytes = pdfGenerationService.generate(template, request.getData(), branding, orgId);
 
         String filename = request.getFilename() != null
                 ? request.getFilename()
@@ -79,9 +85,10 @@ public class PdfController {
     public ResponseEntity<byte[]> previewPdf(@Valid @RequestBody PdfRequest request,
                                               Authentication auth) throws Exception {
         log.debug("POST /api/preview-pdf templateId='{}'", request.getTemplateId());
-        Template    template = templateService.findById(request.getTemplateId(), getUser(auth));
-        OrgBranding branding = resolveBranding(template.getOrganizationId());
-        byte[]      pdfBytes = pdfGenerationService.generate(template, request.getData(), branding);
+        AppUser     caller   = getUser(auth);
+        Template    template = templateService.findById(request.getTemplateId(), caller);   // VIEW share is enough
+        OrgBranding branding = resolveBranding(com.braify.feature.sharing.service.SharedTemplateAccess.chargeOrg(caller, template.getOrganizationId()));
+        byte[]      pdfBytes = pdfGenerationService.preview(template, request.getData(), branding);   // quota-free, as documented
 
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"preview.pdf\"")

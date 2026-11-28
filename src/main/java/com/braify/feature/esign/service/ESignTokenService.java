@@ -165,13 +165,18 @@ public class ESignTokenService {
         return jwtUtil.generateViewToken(documentId, expiry);
     }
 
-    /** Validates a view JWT and returns its documentId claim, or empty if invalid/expired. */
-    public Optional<String> validateViewToken(String jwt) {
+    /** A valid view link: the document it opens and when it was issued (for revocation). */
+    public record ViewToken(String documentId, LocalDateTime issuedAt) {}
+
+    /** Validates a view JWT (signature, type, expiry) — the caller still checks revocation on the document. */
+    public Optional<ViewToken> validateViewToken(String jwt) {
         try {
             if (!jwtUtil.isValidViewToken(jwt)) return Optional.empty();
             String documentId = jwtUtil.extractDocumentId(jwt);
+            Date iat = jwtUtil.parseToken(jwt).getIssuedAt();
+            LocalDateTime issuedAt = iat != null ? LocalDateTime.ofInstant(iat.toInstant(), ZoneId.systemDefault()) : null;
             return documentId != null && !documentId.isBlank()
-                    ? Optional.of(documentId)
+                    ? Optional.of(new ViewToken(documentId, issuedAt))
                     : Optional.empty();
         } catch (Exception e) {
             log.warn("View token validation exception: {}", e.getMessage());

@@ -28,7 +28,7 @@ spring:
   servlet:
     multipart:
       max-file-size: 10MB
-      max-request-size: 10MB
+      max-request-size: 11MB   # file cap stays 10MB; headroom for the multipart envelope
 
   # Route error handling lets GlobalExceptionHandler catch 404s from Spring MVC
   mvc:
@@ -48,7 +48,13 @@ jwt:
   # MUST be provided via the JWT_SECRET env var (>=32 chars, random). No usable default —
   # JwtUtil fails fast on startup if it is missing/short so the app never signs with a weak key.
   secret: "${JWT_SECRET}"
-  expiration-hours: 9
+  # Access token lifetime (minutes); silently re-minted through the refresh cookie.
+  access-minutes: ${JWT_ACCESS_MINUTES:540}
+  # Refresh cookie lifetime (hours) — must be >= the access token's, or a user is logged out
+  # while their access token is still valid. The app warns at startup if it isn't.
+  refresh-token-hours: ${JWT_REFRESH_TOKEN_HOURS:9}
+  # Inactive (logged-out / revoked) session records older than this are purged.
+  session-retention-hours: ${JWT_SESSION_RETENTION_HOURS:24}
 
 app:
   # AES-256-GCM encryption for sensitive at-rest fields (cloud credentials, etc.)
@@ -56,10 +62,10 @@ app:
   # The key is hashed with SHA-256 internally so any length works, but use 32+ characters.
   encryption:
     secret: "${ENCRYPTION_SECRET}"
-  frontend-url: http://localhost:5173
-  base-url: http://localhost:5173
+  frontend-url: "${APP_FRONTEND_URL:http://localhost:5173}"
+  base-url: "${APP_BASE_URL:http://localhost:5173}"
   cors:
-    allowed-origins: "http://localhost:5173,http://localhost:3000"
+    allowed-origins: "${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}"
   # Bulk-email open/click/unsubscribe tracking. base-url MUST be an origin that email
   # clients can reach and that routes /api/* to this backend (in prod that is the public
   # site origin, which reverse-proxies /api to :8080). Defaults to app.base-url. The
@@ -79,6 +85,47 @@ app:
     max-attempts: ${OTP_MAX_ATTEMPTS:5}
     resend-seconds: ${OTP_RESEND_SECONDS:60}
     max-per-hour: ${OTP_MAX_PER_HOUR:5}
+    # Per email; higher than the per-IP limit so one IP can't lock someone else out.
+    max-failures-per-day: ${OTP_MAX_FAILURES_PER_DAY:30}
+    max-failures-per-ip-per-day: ${OTP_MAX_FAILURES_PER_IP:20}
+    lockout-hours: ${OTP_LOCKOUT_HOURS:24}
+  webhooks:
+    # Consecutive failed deliveries before an endpoint is switched off (admins notified).
+    auto-disable-after: ${WEBHOOK_AUTO_DISABLE_AFTER:20}
+  sms:
+    # Shared key for the STOP/START webhook (/api/public/sms/inbound?key=…); blank = disabled.
+    inbound-key: ${SMS_INBOUND_KEY:}
+  # First Platform Admin, created only on an empty database (nothing happens if it exists).
+  seed:
+    admin-email: ${SEED_ADMIN_EMAIL:admin@braify.com}
+    admin-password: ${SEED_ADMIN_PASSWORD:}
+  # Self-serve billing (Stripe). Checkout/portal appear only when STRIPE_SECRET_KEY and the Pro price
+  # are set; otherwise plans stay manual (Platform Admin) exactly as before. Trials apply to new
+  # self-serve sign-ups only. Webhook endpoint: POST /api/billing/webhook (events:
+  # checkout.session.completed, customer.subscription.created/updated/deleted).
+  billing:
+    enabled: ${BILLING_ENABLED:true}
+    trial-days: ${BILLING_TRIAL_DAYS:14}
+    pro-monthly-price-id: ${STRIPE_PRICE_PRO_MONTHLY:}
+    pro-yearly-price-id: ${STRIPE_PRICE_PRO_YEARLY:}
+    pro-monthly-display: "${BILLING_PRO_MONTHLY_DISPLAY:$29}"
+    pro-yearly-display: "${BILLING_PRO_YEARLY_DISPLAY:$290}"
+  # Instant self-serve sign-up (/get-started). Set SIGNUP_ENABLED=false to require the
+  # approval-based onboarding request flow only.
+  signup:
+    enabled: ${SIGNUP_ENABLED:true}
+  # Managed storage: the platform's own S3 bucket, used by orgs that have NOT configured their
+  # own bucket (Settings → Cloud Storage). Leave PLATFORM_STORAGE_BUCKET empty to disable — orgs
+  # then must bring their own bucket, as before. Keys are optional: blank uses the AWS default
+  # credential chain (e.g. the EC2 instance role). Objects go under <path>/<orgId>/...
+  platform-storage:
+    bucket: ${PLATFORM_STORAGE_BUCKET:}
+    region: ${PLATFORM_STORAGE_REGION:us-east-1}
+    access-key: ${PLATFORM_STORAGE_ACCESS_KEY:}
+    secret-key: ${PLATFORM_STORAGE_SECRET_KEY:}
+    path: ${PLATFORM_STORAGE_PATH:tenants}
+    max-upload-mb: ${PLATFORM_STORAGE_MAX_UPLOAD_MB:10}
+    url-expiry-minutes: ${PLATFORM_STORAGE_URL_EXPIRY_MINUTES:15}
   # Platform-level system emails (sign-in code): product name, accent and optional footer contact.
   mail:
     product-name: ${MAIL_PRODUCT_NAME:Braify E-Sign}
@@ -86,8 +133,13 @@ app:
     support-email: ${MAIL_SUPPORT_EMAIL:support@braify.com}
     postal-address: ${MAIL_POSTAL_ADDRESS:}
 
+stripe:
+  secret-key: ${STRIPE_SECRET_KEY:}
+  webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
+
 resend:
-  api-key: "${RESEND_KEY}"
+  # RESEND_API_KEY everywhere; RESEND_KEY still accepted for older env files.
+  api-key: "${RESEND_API_KEY:${RESEND_KEY:}}"
   from-email: "${RESEND_FROM_EMAIL}"
   # Optional separate sender for sign-in codes — use a different subdomain than bulk/marketing mail
   # (e.g. "Braify <no-reply@notify.yourdomain.com>") so Gmail keeps them out of Promotions.
@@ -98,11 +150,13 @@ resend:
 braify:
   ai:
     enabled: ${AI_ENABLED:false}
-    provider: ${AI_PROVIDER:anthropic}   # anthropic | openai | gemini | grok
+    provider: ${AI_PROVIDER:openai}   # anthropic | openai | gemini | grok
     max-output-tokens: ${AI_MAX_OUTPUT_TOKENS:8000}
+    document-max-output-tokens: ${AI_DOCUMENT_MAX_OUTPUT_TOKENS:16000}   # "template from document" replies
+    document-max-chars: ${AI_DOCUMENT_MAX_CHARS:120000}                  # longer uploads are rejected, not truncated
     anthropic:
       api-key: ${ANTHROPIC_API_KEY:}
-      model: ${ANTHROPIC_MODEL:claude-opus-4-8}
+      model: ${ANTHROPIC_MODEL:claude-opus-5-5}
       base-url: https://api.anthropic.com/v1
     openai:
       api-key: ${OPENAI_API_KEY:}
@@ -135,12 +189,6 @@ bulkemail:
     # Migrate legacy campaigns (embedded rows) to the recipients collection at startup.
     # Leave on; when off, each legacy campaign is still migrated lazily on first access.
     enabled: ${BULK_EMAIL_MIGRATION_ENABLED:true}
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info
 
 # Logging
 logging:

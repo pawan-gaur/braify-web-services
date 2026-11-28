@@ -35,6 +35,8 @@ import java.util.Map;
 public class ESignCreatorController {
 
     private final ESignDocumentService documentService;
+    private final com.braify.feature.esign.service.ESignStorageService esignStorage;
+    private final com.braify.feature.billing.service.PlanAccessService planAccessService;
     private final ESignAuditService    auditService;
 
     @Operation(summary = "Create e-sign document",
@@ -71,6 +73,7 @@ public class ESignCreatorController {
 
         log.info("POST /api/esign/documents/bulk count={} sendImmediately={} by '{}'",
                 req.getDocuments().size(), req.isSendImmediately(), principal.getUsername());
+        planAccessService.requireBulk(principal.getOrgId());   // paid feature (grandfathered orgs keep it)
 
         BulkCreateDocumentResponse result = documentService.createAndSendBulk(
                 req, principal, extractIp(http), http.getHeader("User-Agent"));
@@ -321,6 +324,16 @@ public class ESignCreatorController {
         return ResponseEntity.ok(doc);
     }
 
+    @Operation(summary = "Revoke view-only links",
+               description = "Invalidates every view-only link sent to CC recipients so far. Signing links keep working.")
+    @PostMapping("/{id}/revoke-view-links")
+    public ResponseEntity<DocumentResponse> revokeViewLinks(
+            @Parameter(description = "Document ID") @PathVariable String id,
+            @AuthenticationPrincipal UserDetailsImpl principal) {
+        log.info("POST /api/esign/documents/{}/revoke-view-links by '{}'", id, principal.getUsername());
+        return ResponseEntity.ok(documentService.revokeViewLinks(id, principal));
+    }
+
     @Operation(summary = "Cancel document",
                description = "Transitions the document to CANCELLED status. The signing link is invalidated. Cannot cancel a COMPLETED document.")
     @ApiResponse(responseCode = "200", description = "Document cancelled")
@@ -420,17 +433,13 @@ public class ESignCreatorController {
                 .header("Content-Type", ct)
                 .header("Content-Disposition",
                         "attachment; filename=\"" + sanitize(att.getFileName()) + "\"")
-                .body(att.getData());
+                .body(esignStorage.attachmentBytes(att));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private String extractIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) return xff.split(",")[0].trim();
-        String xri = request.getHeader("X-Real-IP");
-        if (xri != null && !xri.isBlank()) return xri.trim();
-        return request.getRemoteAddr();
+        return com.braify.shared.ClientIp.of(request);
     }
 
     private String sanitize(String name) {

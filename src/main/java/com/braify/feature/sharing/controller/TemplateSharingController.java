@@ -18,6 +18,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Tag(name = "Template Sharing", description = "Share PDF and Email templates across organisations with VIEW / USE / EDIT permissions. EDIT shares fork the template into the target org (independent copy). Revoking an EDIT share soft-deletes the fork.")
@@ -56,6 +57,14 @@ public class TemplateSharingController {
         log.info("Template '{}' shared with org '{}' (permission={})",
                 req.getTemplateId(), req.getTargetOrgId(), req.getPermission());
         return result;
+    }
+
+    @Operation(summary = "Find the organisation to share with",
+               description = "Looks up an organisation by the exact email of one of its active users. Returns `{ id, name, code }` or 404.")
+    @GetMapping("/target-org")
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN','ORG_ADMIN')")
+    public Map<String, String> targetOrg(@RequestParam String email, Authentication auth) {
+        return sharingService.findTargetOrgByMemberEmail(email, currentUser(auth));
     }
 
     @Operation(
