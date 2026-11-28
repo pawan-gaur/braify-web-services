@@ -1,5 +1,6 @@
 package com.braify.feature.esign.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
@@ -74,4 +75,12 @@ public class CreateDocumentRequest {
         /** 1-based signing order; used for SEQUENTIAL mode. Defaults to list position if omitted. */
         private Integer signingOrder;
     }
+
+    /**
+     * Optional field placements, saved right after the document is created (same shape as
+     * {@code PUT /api/esign/documents/{id}/fields}). Bulk send relies on this — every row
+     * carries the fields placed once in the bulk wizard.
+     */
+    @Valid
+    private List<FieldPlacementRequest> fields;
 }

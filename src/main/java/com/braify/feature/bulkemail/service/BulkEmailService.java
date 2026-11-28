@@ -212,7 +212,9 @@ public class BulkEmailService {
         if (attType == BulkEmailJob.AttachmentType.PDF_TEMPLATE) {
             if (req.getPdfTemplateId() == null || req.getPdfTemplateId().isBlank())
                 throw new IllegalArgumentException("PDF template ID is required for PDF_TEMPLATE attachment type");
-            pdfTemplateName = pdfTemplateRepo.findById(req.getPdfTemplateId())
+            // The org's own, non-deleted template only (any id was accepted before, so a job could
+            // render another tenant's template and charge their quota).
+            pdfTemplateName = pdfTemplateRepo.findByIdAndOrganizationIdAndDeletedFalse(req.getPdfTemplateId(), principal.getOrgId())
                     .map(t -> t.getName())
                     .orElseThrow(() -> new IllegalArgumentException("PDF template not found: " + req.getPdfTemplateId()));
         }

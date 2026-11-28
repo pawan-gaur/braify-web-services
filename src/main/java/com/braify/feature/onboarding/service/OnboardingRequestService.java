@@ -44,19 +44,17 @@ public class OnboardingRequestService implements InternalTemplateProvider {
     private final AuditLogService             auditLogService;
     private final InternalEmailTemplateService internalEmailTemplateService;
     private final EmailBrandVars              emailBrandVars;
-    private final com.braify.feature.platform.service.PlatformSettingsService platformSettingsService;
 
     private static final String PLATFORM_NAME = "Braify";
 
     // ── Submit (public) ───────────────────────────────────────────────────────
 
     public OnboardingRequest submit(OnboardingSubmitRequest dto) {
-        // Platform access policy: block public sign-up requests when disabled.
-        if (!platformSettingsService.getSettings().getAccess().isAllowSelfSignup()) {
-            throw new RuntimeException("Self-signup is currently disabled. Please contact an administrator.");
-        }
+        // A sales / account request is always accepted: it creates nothing until a Platform Admin
+        // approves it. (It used to be blocked by the self-signup setting, which defaults to off,
+        // so every Contact-sales / "Contact us to upgrade" submission failed with a 500.)
         if (requestRepository.existsByApplicantEmail(dto.getApplicantEmail())) {
-            throw new RuntimeException("A request with this email is already on file.");
+            throw new IllegalStateException("A request with this email is already on file — we'll be in touch.");
         }
 
         OnboardingRequest req = OnboardingRequest.builder()

@@ -13,8 +13,9 @@ public class BulkEmailJobRequest {
 
     private String label;                   // optional — auto-generated if blank
 
-    /** Optional ISO-8601 date-time to defer the send. If in the future the job waits in
-     *  SCHEDULED until a poller dispatches it; null/past = send immediately. */
+    /** Optional date-time in UTC (ISO-8601, no zone suffix) to defer the send. If in the future
+     *  the job waits in SCHEDULED until a poller dispatches it; null/past = send immediately.
+     *  The web app converts the user's local time to UTC before sending. */
     private java.time.LocalDateTime scheduledAt;
 
     @NotBlank

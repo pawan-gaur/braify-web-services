@@ -231,6 +231,10 @@ public class ESignClientService {
 
         // Validate THIS signatory's required fields are signed (others may still be pending)
         List<ESignSignatureField> myFields = fieldsForSignatory(doc, allFields, signatory);
+        // A document with nothing for this signer can't be "signed" (older bulk sends had no fields).
+        if (myFields.isEmpty())
+            throw new IllegalStateException(
+                    "There is nothing for you to sign on this document. Please contact the sender.");
         List<String> unsigned = myFields.stream()
                 .filter(f -> f.isRequired() && (f.getValue() == null || f.getValue().isBlank()))
                 .map(f -> f.getLabel() != null ? f.getLabel() : f.getId())

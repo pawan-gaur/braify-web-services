@@ -36,6 +36,7 @@ public interface AppUserRepository extends MongoRepository<AppUser, String> {
     /** Counts */
     long countByActiveTrue();
     long countByOrganizationIdAndActiveTrue(String organizationId);
+    long countByOrganizationIdAndRoleAndActiveTrue(String organizationId, com.braify.feature.user.model.AppUser.Role role);
     long countByOrganizationIdAndActiveTrueAndMustChangePasswordTrue(String organizationId);
     long countByActiveTrueAndMustChangePasswordTrue();
 

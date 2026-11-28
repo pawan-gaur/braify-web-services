@@ -57,6 +57,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     private final PlatformSettingsService platformSettingsService;
     private final MongoTemplate mongoTemplate;
     private final AuthCache authCache;
+    private final OrgFeatureAccessService orgAccess;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -115,6 +116,13 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
                     String email = claims.get("email", String.class);
                     UserDetails ud = userDetailsService.loadUserCached(email);
+
+                    // Org deactivated / deleted after this session started → treat as signed out.
+                    if (ud instanceof UserDetailsImpl udi && udi.getAppUser() != null
+                            && !orgAccess.orgUsable(udi.getAppUser().getOrganizationId())) {
+                        chain.doFilter(request, response);
+                        return;
+                    }
 
                     UsernamePasswordAuthenticationToken auth =
                             new UsernamePasswordAuthenticationToken(ud, null, ud.getAuthorities());

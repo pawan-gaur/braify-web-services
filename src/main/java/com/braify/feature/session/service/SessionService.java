@@ -168,6 +168,21 @@ public class SessionService {
         sessionRepository.findByUserIdAndActiveTrue(userId).forEach(s -> doRevoke(s, revoker));
     }
 
+    /** Ends every active session of an organisation (org deactivated / deleted). Returns the count. */
+    public int revokeAllForOrg(String orgId, String reason) {
+        if (orgId == null) return 0;
+        List<UserSession> active = sessionRepository.findByOrganizationIdAndActiveTrueOrderByLastUsedAtDesc(orgId);
+        LocalDateTime now = LocalDateTime.now();
+        for (UserSession s : active) {
+            s.setActive(false);
+            s.setRevokedBy("system");
+            s.setRevokedByName(reason);
+            s.setRevokedAt(now);
+        }
+        sessionRepository.saveAll(active);
+        return active.size();
+    }
+
     // ── Private helpers ───────────────────────────────────────────────────────
 
     private void doRevoke(UserSession session, AppUser revoker) {

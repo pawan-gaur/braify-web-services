@@ -47,6 +47,7 @@ public class AuthService {
     private final SignerAuthService       signerAuthService;
     private final SignerInboxService      signerInboxService;
     private final com.braify.shared.AsyncRunner asyncRunner;
+    private final com.braify.security.OrgFeatureAccessService orgAccess;
 
     private static final int MAX_SESSIONS = 3;
 
@@ -317,6 +318,11 @@ public class AuthService {
     private LoginResult issueSession(AppUser user, String deviceInfo, String ipAddress,
                                      boolean mfaUsed, boolean mustSetupMfa, String method,
                                      boolean emailVerified) {
+        // Every sign-in path ends here: a deactivated or deleted org can't sign in.
+        if (!orgAccess.orgUsable(user.getOrganizationId())) {
+            log.warn("Login rejected — organisation {} is deactivated or deleted (user='{}')", user.getOrganizationId(), user.getEmail());
+            throw new IllegalArgumentException("Your organisation's account isn't active. Please contact support.");
+        }
         // Password expiry (platform policy): force a change at login when overdue.
         if (!user.isMustChangePassword() && passwordPolicyService.isExpired(user)) {
             user.setMustChangePassword(true);
@@ -425,6 +431,10 @@ public class AuthService {
         if (!user.isActive()) {
             deactivate(session, "account disabled");
             throw new RuntimeException("Account is disabled");
+        }
+        if (!orgAccess.orgUsable(user.getOrganizationId())) {
+            deactivate(session, "organisation inactive");
+            throw new IllegalArgumentException("Your organisation's account isn't active. Please contact support.");
         }
 
         // Rotate: new access token (new jti) + new refresh token on the SAME session row.

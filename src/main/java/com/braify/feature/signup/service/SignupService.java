@@ -37,6 +37,7 @@ public class SignupService {
     private final AuditLogService        auditLogService;
     private final com.braify.feature.billing.service.BillingService billingService;
     private final com.braify.feature.organization.repository.OrganizationRepository orgRepository;
+    private final com.braify.feature.platform.service.PlatformSettingsService platformSettingsService;
 
     /** Kill switch for public sign-up (orgs can still be onboarded via approval). */
     @Value("${app.signup.enabled:true}")
@@ -102,9 +103,17 @@ public class SignupService {
         return authService.openSessionAfterSignup(user, req.getDeviceInfo(), ip);
     }
 
+    /**
+     * Instant sign-up is open when the Platform Admin setting "Allow self-signup" is on and the
+     * deployment hasn't switched it off ({@code SIGNUP_ENABLED=false} stays a hard kill switch).
+     */
+    public boolean isOpen() {
+        return enabled && platformSettingsService.getSettings().getAccess().isAllowSelfSignup();
+    }
+
     /** Shared checks for both steps; returns the normalized email. */
     private String validate(SignupRequest req) {
-        if (!enabled) {
+        if (!isOpen()) {
             throw new IllegalStateException("Self-serve sign-up is currently disabled. Please contact sales.");
         }
         String email = SignerEmails.normalize(req.getEmail());
