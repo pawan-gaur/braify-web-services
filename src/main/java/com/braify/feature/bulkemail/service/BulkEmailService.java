@@ -64,6 +64,7 @@ public class BulkEmailService {
     private final EmailTemplateRepository      emailTemplateRepo;
     private final OrganizationRepository       orgRepo;
     private final TemplateRepository           pdfTemplateRepo;
+    private final com.braify.feature.quota.service.QuotaService quotaService;
     private final CssInliner                   cssInliner;
     private final AuditLogService              auditLogService;
     private final MongoTemplate                mongoTemplate;
@@ -243,6 +244,12 @@ public class BulkEmailService {
         String label = (req.getLabel() != null && !req.getLabel().isBlank())
                 ? req.getLabel()
                 : emailTemplate.getName() + " — " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd MMM HH:mm"));
+
+        // One PDF per recipient counts against the monthly document limit: check it all up front
+        // (running out mid-campaign used to fail every remaining recipient one by one).
+        if (attType == BulkEmailJob.AttachmentType.PDF_TEMPLATE) {
+            quotaService.checkEsignBulkCapacity(principal.getOrgId(), recipients.size());
+        }
 
         BulkEmailJob job = BulkEmailJob.builder()
                 .id(jobId)
