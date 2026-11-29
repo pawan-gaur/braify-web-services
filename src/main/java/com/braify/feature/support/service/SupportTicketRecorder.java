@@ -52,6 +52,8 @@ public class SupportTicketRecorder {
     static final int MAX_ACTIVITY = 500;
 
     private static final String COUNTER_COLLECTION = "support_ticket_counters";
+    static final String INFRA_AREA = "Infrastructure";
+    static final String INFRA_ACTION = "Database unreachable";
 
     private final MongoTemplate mongo;
     private final ObjectProvider<ESignTokenService> tokenService;
@@ -68,8 +70,16 @@ public class SupportTicketRecorder {
         Throwable root = ErrorDetails.rootCause(e.error());
         String errorType = root.getClass().getName();
         String frame = ErrorDetails.appFrame(e.error());
+        // A database outage hits every job and endpoint at once: one ticket, not dozens. Each
+        // occurrence still records where it happened.
+        boolean infra = ErrorDetails.isDatabaseUnavailable(e.error());
         String place = e.kind() == SupportTicket.Kind.JOB ? e.jobName() : e.endpoint();
-        String fingerprint = ErrorDetails.fingerprint(e.kind().name(), e.httpMethod(), place, errorType, frame);
+        String fingerprint = infra
+                ? ErrorDetails.fingerprint("INFRA", null, "database", "database-unreachable", null)
+                : ErrorDetails.fingerprint(e.kind().name(), e.httpMethod(), place, errorType, frame);
+        String area = infra ? INFRA_AREA : e.area();
+        String action = infra ? INFRA_ACTION : e.action();
+        String feature = infra ? INFRA_AREA + " › " + INFRA_ACTION : e.feature();
         // A ResponseStatusException's own text is just "500 INTERNAL_SERVER_ERROR ..."; show the cause's.
         Throwable described = e.error() instanceof org.springframework.web.server.ResponseStatusException && root != e.error()
                 ? root : e.error();
@@ -81,7 +91,7 @@ public class SupportTicketRecorder {
                 .inc("occurrenceCount", 1)
                 .set("lastSeenAt", now).set("lastReference", e.reference()).set("lastActorLabel", actor.label())
                 .set("message", message).set("stackTrace", stack).set("httpStatus", e.httpStatus())
-                .set("feature", e.feature()).set("area", e.area()).set("action", e.action())
+                .set("feature", feature).set("area", area).set("action", action)
                 .set("updatedAt", now);
 
         SupportTicket ticket = null;
@@ -121,8 +131,9 @@ public class SupportTicketRecorder {
                         .fingerprint(fingerprint)
                         .status(Status.OPEN)
                         .kind(e.kind())
-                        .feature(e.feature()).area(e.area()).action(e.action())
-                        .httpMethod(e.httpMethod()).endpoint(e.endpoint()).jobName(e.jobName()).httpStatus(e.httpStatus())
+                        .feature(feature).area(area).action(action)
+                        .httpMethod(infra ? null : e.httpMethod()).endpoint(infra ? null : e.endpoint())
+                        .jobName(infra ? null : e.jobName()).httpStatus(e.httpStatus())
                         .errorType(errorType).message(message).stackTrace(stack).topFrame(frame)
                         .occurrenceCount(1).firstSeenAt(now).lastSeenAt(now)
                         .lastReference(e.reference()).lastActorLabel(actor.label())

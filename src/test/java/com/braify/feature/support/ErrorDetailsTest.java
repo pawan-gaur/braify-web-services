@@ -115,4 +115,10 @@ class ErrorDetailsTest {
                 .isEqualTo("/api/esign/sign/{value}/submit");
         assertThat(ErrorDetails.normalizePath("/api/items/42")).isEqualTo("/api/items/{n}");
     }
+
+    @Test void recognisesDatabaseOutages() {
+        assertThat(ErrorDetails.isDatabaseUnavailable(new RuntimeException("x", new com.mongodb.MongoTimeoutException("t")))).isTrue();
+        assertThat(ErrorDetails.isDatabaseUnavailable(new com.mongodb.MongoSocketReadException("r", new com.mongodb.ServerAddress()))).isTrue();
+        assertThat(ErrorDetails.isDatabaseUnavailable(new IllegalStateException("bug"))).isFalse();
+    }
 }

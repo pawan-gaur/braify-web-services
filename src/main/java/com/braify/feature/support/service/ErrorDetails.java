@@ -149,6 +149,23 @@ public final class ErrorDetails {
         return "ERR-" + new String(c);
     }
 
+    // ── Database unreachable (infrastructure, not a code bug) ────────────────
+
+    /**
+     * The database couldn't be reached (server selection timeout, socket open / read failure).
+     * Every job and endpoint fails the same way during such an outage, so these are grouped into
+     * one "Database unreachable" ticket instead of one per place.
+     */
+    public static boolean isDatabaseUnavailable(Throwable t) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cur = t; cur != null && seen.add(cur) && seen.size() <= MAX_CAUSE_DEPTH; cur = cur.getCause()) {
+            if (cur instanceof com.mongodb.MongoTimeoutException
+                    || cur instanceof com.mongodb.MongoSocketException
+                    || cur instanceof com.mongodb.MongoServerUnavailableException) return true;
+        }
+        return false;
+    }
+
     // ── Client disconnects (not bugs) ───────────────────────────────────────
 
     /** The browser went away mid-response — not a server bug, never ticketed. */

@@ -52,7 +52,7 @@ app:
   # Set ENCRYPTION_SECRET in the systemd .env file — never hard-code in production.
   encryption:
     secret: "${ENCRYPTION_SECRET}"
-  frontend-url: "${APP_FRONTEND_URL:https://braify.com}"
+  frontend-url: "${APP_FRONTEND_URL:${APP_BASE_URL:https://braify.com}}"
   base-url: "${APP_BASE_URL:https://braify.com}"
   # Refresh cookie is only sent over HTTPS in production.
   cookie-secure: true
