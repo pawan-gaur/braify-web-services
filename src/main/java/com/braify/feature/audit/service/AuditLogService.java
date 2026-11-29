@@ -14,6 +14,7 @@ import org.springframework.data.domain.*;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -56,16 +57,21 @@ public class AuditLogService {
     private static final ObjectMapper HASH_MAPPER =
             new ObjectMapper().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
 
-    /** Serialises chain writes so the previousHash linkage stays consistent (single-JVM). */
+    /** Serialises this JVM's chain writes (fewer compare-and-set retries); the DB head guards across JVMs. */
     private final Object chainLock = new Object();
 
     /**
-     * In-memory head of the v2 chain (hash + timestamp of the last saved entry). Guarded by
-     * {@link #chainLock}; {@code null} = not yet seeded from the DB. Single-instance deployment —
-     * this service is the only writer of {@code audit_logs}.
+     * The chain head (hash + timestamp of the newest entry) lives in the database, advanced with an
+     * atomic compare-and-set before each entry is saved. Every app process — a second server, a
+     * restart overlapping the old one, a local backend pointed at the same database — therefore
+     * links to the true previous entry; an in-memory head could not see the others' writes.
      */
-    private String        lastChainHash;
-    private LocalDateTime lastChainTimestamp;
+    static final String CHAIN_HEAD_COLLECTION = "audit_chain_head";
+    static final String CHAIN_HEAD_ID = "v" + HASH_VERSION;
+    static final int MAX_CHAIN_ATTEMPTS = 20;
+
+    /** Hash and timestamp (epoch millis) of the newest chain entry. */
+    record ChainHead(String hash, long timestampMillis) {}
 
     // ── Severity mapping ──────────────────────────────────────────────────────
 
@@ -144,7 +150,9 @@ public class AuditLogService {
      */
     static LocalDateTime chainTimestamp(LocalDateTime now, LocalDateTime previous) {
         LocalDateTime ts = now.truncatedTo(ChronoUnit.MILLIS);
-        return previous != null && ts.isBefore(previous) ? previous : ts;
+        // Strictly after the previous entry: with several writers, equal timestamps would be ordered
+        // by _id, which isn't chain order across processes.
+        return previous != null && !ts.isAfter(previous) ? previous.truncatedTo(ChronoUnit.MILLIS).plusNanos(1_000_000) : ts;
     }
 
     /**
@@ -196,33 +204,71 @@ public class AuditLogService {
      */
     private AuditLog finalizeAndSave(AuditLog entry) {
         synchronized (chainLock) {
-            // Lazily seed the in-memory chain head from the DB (first write after startup, or
-            // after a failed save) — afterwards no read is needed inside the critical section.
-            if (lastChainHash == null) {
-                AuditLog head = auditLogRepository
-                        .findTopByHashVersionOrderByTimestampDescIdDesc(HASH_VERSION)
-                        .orElse(null); // genesis: no prior v2 entry
-                lastChainHash      = head != null && head.getIntegrityHash() != null ? head.getIntegrityHash() : "";
-                lastChainTimestamp = head != null ? head.getTimestamp() : null;
+            for (int attempt = 0; attempt < MAX_CHAIN_ATTEMPTS; attempt++) {
+                ChainHead head = readChainHead();
+                LocalDateTime previous = head.timestampMillis() > 0 ? fromMillis(head.timestampMillis()) : null;
+                // Stamp, link and hash, then claim the head; only the writer whose claim succeeds saves.
+                entry.setTimestamp(chainTimestamp(LocalDateTime.now(), previous));
+                entry.setPreviousHash(head.hash());
+                entry.setHashVersion(HASH_VERSION);
+                entry.setIntegrityHash(computeHash(entry));
+                if (!advanceChainHead(head, entry)) continue;   // another writer got there first — relink
+                try {
+                    return auditLogRepository.save(entry);
+                } catch (RuntimeException e) {
+                    rollbackChainHead(head, entry);
+                    throw e;
+                }
             }
-            // Stamp the timestamp under the lock so entries are linked in exactly the order the
-            // verifier walks them (timestamp asc, id asc); never let it go backwards.
-            entry.setTimestamp(chainTimestamp(LocalDateTime.now(), lastChainTimestamp));
-            entry.setPreviousHash(lastChainHash);
-            entry.setHashVersion(HASH_VERSION);
-            entry.setIntegrityHash(computeHash(entry));
-            try {
-                AuditLog saved = auditLogRepository.save(entry);
-                lastChainHash      = saved.getIntegrityHash() != null ? saved.getIntegrityHash() : "";
-                lastChainTimestamp = saved.getTimestamp();
-                return saved;
-            } catch (RuntimeException e) {
-                // Unknown whether it was persisted — re-seed from the DB on the next write.
-                lastChainHash = null;
-                lastChainTimestamp = null;
-                throw e;
-            }
+            throw new IllegalStateException("Audit log is busy — could not append after " + MAX_CHAIN_ATTEMPTS + " attempts");
         }
+    }
+
+    /** The head from the database; seeded once from the newest existing entry when missing. */
+    ChainHead readChainHead() {
+        org.bson.Document d = mongoTemplate.findById(CHAIN_HEAD_ID, org.bson.Document.class, CHAIN_HEAD_COLLECTION);
+        if (d == null) {
+            AuditLog top = auditLogRepository.findTopByHashVersionOrderByTimestampDescIdDesc(HASH_VERSION).orElse(null);
+            String hash = top != null && top.getIntegrityHash() != null ? top.getIntegrityHash() : "";
+            long ts = top != null && top.getTimestamp() != null ? toMillis(top.getTimestamp()) : 0L;
+            try {
+                mongoTemplate.upsert(Query.query(Criteria.where("_id").is(CHAIN_HEAD_ID)),
+                        new Update().setOnInsert("hash", hash).setOnInsert("ts", ts), CHAIN_HEAD_COLLECTION);
+            } catch (org.springframework.dao.DuplicateKeyException ignored) {
+                // another process seeded it first
+            }
+            d = mongoTemplate.findById(CHAIN_HEAD_ID, org.bson.Document.class, CHAIN_HEAD_COLLECTION);
+            if (d == null) return new ChainHead(hash, ts);
+        }
+        Object ts = d.get("ts");
+        return new ChainHead(d.getString("hash") != null ? d.getString("hash") : "", ts instanceof Number n ? n.longValue() : 0L);
+    }
+
+    /** Compare-and-set: moves the head to {@code entry} only if it is still {@code expected}. */
+    boolean advanceChainHead(ChainHead expected, AuditLog entry) {
+        return mongoTemplate.updateFirst(
+                Query.query(Criteria.where("_id").is(CHAIN_HEAD_ID).and("hash").is(expected.hash())),
+                new Update().set("hash", entry.getIntegrityHash()).set("ts", toMillis(entry.getTimestamp())),
+                CHAIN_HEAD_COLLECTION).getModifiedCount() > 0;
+    }
+
+    /** The save failed after the head moved: put it back (unless someone has already linked on top). */
+    private void rollbackChainHead(ChainHead previous, AuditLog entry) {
+        try {
+            mongoTemplate.updateFirst(
+                    Query.query(Criteria.where("_id").is(CHAIN_HEAD_ID).and("hash").is(entry.getIntegrityHash())),
+                    new Update().set("hash", previous.hash()).set("ts", previous.timestampMillis()), CHAIN_HEAD_COLLECTION);
+        } catch (Exception e) {
+            log.warn("Could not roll back the audit chain head after a failed save: {}", e.getMessage());
+        }
+    }
+
+    private static long toMillis(LocalDateTime t) {
+        return t.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
+    private static LocalDateTime fromMillis(long ms) {
+        return LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault());
     }
 
     /** Current session id (JWT jti) for the active request, if any — for correlation. */
