@@ -124,6 +124,14 @@ app:
     pro-yearly-price-id: ${STRIPE_PRICE_PRO_YEARLY:}
     # Extra usage on Team / Business Stripe subscriptions is charged on the 2nd of each month.
     overage-enabled: ${BILLING_OVERAGE_ENABLED:true}
+  # Traffic & locations report (Platform Admin › Traffic). IP → location uses a local DB-IP Lite
+  # city database (CC BY 4.0), downloaded on first start and on the 5th of each month.
+  access-analytics:
+    enabled: ${ACCESS_ANALYTICS_ENABLED:true}
+    api-calls: ${ACCESS_ANALYTICS_API_CALLS:true}
+  geoip:
+    db-path: ${GEOIP_DB_PATH:geoip/dbip-city-lite.mmdb}
+    auto-download: ${GEOIP_AUTO_DOWNLOAD:true}
   # Instant self-serve sign-up (/get-started). Set SIGNUP_ENABLED=false to require the
   # approval-based onboarding request flow only.
   signup:

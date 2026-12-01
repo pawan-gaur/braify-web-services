@@ -164,3 +164,6 @@ Desktop.ini
 /.nyc_output/
 /target/
 graphify-out/
+
+# GeoIP database (downloaded at runtime, DB-IP Lite)
+/geoip/
