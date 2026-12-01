@@ -47,3 +47,6 @@ proxy_set_header X-Real-IP       $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 Run `server-setup.sh --check` to report whether they're present.
+
+## GeoIP database (traffic & locations report)
+The backend looks up visitor locations in a local DB-IP Lite database. It downloads it itself (outbound HTTPS to `download.db-ip.com`) on first start and every month, into `geoip/dbip-city-lite.mmdb` under its working directory (~130 MB). To keep it elsewhere set `GEOIP_DB_PATH`; to manage the file yourself set `GEOIP_AUTO_DOWNLOAD=false` and place the unzipped `.mmdb` there. Without the file, events are still recorded, only without a location.

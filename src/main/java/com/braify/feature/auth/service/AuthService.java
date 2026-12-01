@@ -48,6 +48,7 @@ public class AuthService {
     private final SignerInboxService      signerInboxService;
     private final com.braify.shared.AsyncRunner asyncRunner;
     private final com.braify.security.OrgFeatureAccessService orgAccess;
+    private final com.braify.feature.traffic.service.AccessEventService accessEvents;
 
     private static final int MAX_SESSIONS = 3;
 
@@ -373,6 +374,8 @@ public class AuthService {
                 .lastUsedAt(LocalDateTime.now())
                 .build();
         sessionRepository.save(session);
+        accessEvents.signIn(user.getId(), user.getEmail(), user.getOrganizationId(), user.getRole().name(),
+                mfaUsed ? method + "+MFA" : method, ipAddress, deviceInfo);
 
         // Audit: record login event against SESSION resource
         auditLogService.logByUser(

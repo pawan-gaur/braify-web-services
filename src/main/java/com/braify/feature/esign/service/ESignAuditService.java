@@ -16,6 +16,7 @@ import java.util.Map;
 public class ESignAuditService {
 
     private final ESignAuditEventRepository auditRepo;
+    private final com.braify.feature.traffic.service.AccessEventService accessEvents;
 
     /**
      * Appends an audit event — never updates or deletes.
@@ -42,6 +43,7 @@ public class ESignAuditService {
                 .createdBy(createdBy)
                 .build();
         ESignAuditEvent saved = auditRepo.save(entry);
+        accessEvents.esign(documentId, actorType, event, actor, ipAddress, userAgent);   // signer locations (traffic report)
         log.debug("ESign audit: event={} document='{}' actor='{}'", event, documentId, actor);
         return saved;
     }
