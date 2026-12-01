@@ -108,10 +108,22 @@ app:
   billing:
     enabled: ${BILLING_ENABLED:true}
     trial-days: ${BILLING_TRIAL_DAYS:14}
+    # Plans sold online (architecture/PRICING_PLAN.md). Create these recurring prices in Stripe:
+    # Starter $19/mo + $180/yr, Team $59/mo + $564/yr, Business $199/mo + $1,908/yr, extra user
+    # $10/mo + $96/yr. A plan without a monthly price id isn't offered at checkout.
+    starter-monthly-price-id: ${STRIPE_PRICE_STARTER_MONTHLY:}
+    starter-yearly-price-id: ${STRIPE_PRICE_STARTER_YEARLY:}
+    team-monthly-price-id: ${STRIPE_PRICE_TEAM_MONTHLY:}
+    team-yearly-price-id: ${STRIPE_PRICE_TEAM_YEARLY:}
+    business-monthly-price-id: ${STRIPE_PRICE_BUSINESS_MONTHLY:}
+    business-yearly-price-id: ${STRIPE_PRICE_BUSINESS_YEARLY:}
+    seat-monthly-price-id: ${STRIPE_PRICE_SEAT_MONTHLY:}
+    seat-yearly-price-id: ${STRIPE_PRICE_SEAT_YEARLY:}
+    # Legacy $29 Pro: no longer sold, kept so existing subscriptions still map to their plan.
     pro-monthly-price-id: ${STRIPE_PRICE_PRO_MONTHLY:}
     pro-yearly-price-id: ${STRIPE_PRICE_PRO_YEARLY:}
-    pro-monthly-display: "${BILLING_PRO_MONTHLY_DISPLAY:$29}"
-    pro-yearly-display: "${BILLING_PRO_YEARLY_DISPLAY:$290}"
+    # Extra usage on Team / Business Stripe subscriptions is charged on the 2nd of each month.
+    overage-enabled: ${BILLING_OVERAGE_ENABLED:true}
   # Instant self-serve sign-up (/get-started). Set SIGNUP_ENABLED=false to require the
   # approval-based onboarding request flow only.
   signup:

@@ -43,7 +43,8 @@ class OrgSendingDomainServiceTest {
         when(orgs.findById("org2")).thenReturn(Optional.of(other));
         EmailConfigResolver resolver = mock(EmailConfigResolver.class);
         when(resolver.platformResendKey()).thenReturn("re_platform");
-        svc = new OrgSendingDomainService(repo, orgs, resend, resolver, mock(EmailSenderFactory.class), mock(EmailLogService.class), mock(AuditLogService.class));
+        svc = new OrgSendingDomainService(repo, orgs, resend, resolver, mock(EmailSenderFactory.class), mock(EmailLogService.class), mock(AuditLogService.class),
+                mock(com.braify.feature.billing.service.PlanAccessService.class));
         ReflectionTestUtils.setField(svc, "platformFrom", "Braify <noreply@send.braify.com>");
         ReflectionTestUtils.setField(svc, "adminApiKey", "");
         when(repo.findByOrgId(anyString())).thenReturn(Optional.empty());

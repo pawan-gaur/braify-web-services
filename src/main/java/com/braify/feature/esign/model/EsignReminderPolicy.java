@@ -33,7 +33,7 @@ public class EsignReminderPolicy {
     private int maxReminders = 10;
 
     /**
-     * Also text each reminder to signatories who have a phone number (Pro plan; needs an SMS
+     * Also text each reminder to signatories who have a phone number (Team plan and above; needs an SMS
      * provider — the org's own or the platform default). Off unless the org turns it on.
      */
     @Builder.Default

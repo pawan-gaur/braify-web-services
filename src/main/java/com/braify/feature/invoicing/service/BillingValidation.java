@@ -50,6 +50,7 @@ public final class BillingValidation {
     public static void rateCard(RateCard c) {
         c.setCurrency(currency(c.getCurrency()));
         c.setMonthlyFee(amount(c.getMonthlyFee(), 2, "Monthly fee"));
+        c.setMinimumMonthly(amount(c.getMinimumMonthly(), 2, "Monthly minimum"));
         Map<BillingMetric, RateCard.MetricPrice> clean = new EnumMap<>(BillingMetric.class);
         if (c.getMetrics() != null) {
             c.getMetrics().forEach((m, p) -> {
