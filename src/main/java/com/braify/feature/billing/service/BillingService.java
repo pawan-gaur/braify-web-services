@@ -51,28 +51,35 @@ public class BillingService {
     @Value("${app.billing.trial-days:14}")
     private int trialDays;
 
-    @Value("${app.billing.pro-monthly-price-id:}")
-    private String proMonthlyPriceId;
-
-    @Value("${app.billing.pro-yearly-price-id:}")
-    private String proYearlyPriceId;
+    /** Stripe price ids per plan and interval, plus the extra-user (seat) prices. */
+    private final StripePrices prices;
 
     @Value("${app.frontend-url:http://localhost:5173}")
     private String frontendUrl;
 
-    /** Checkout/portal are available only when switched on and Stripe + a Pro price are configured. */
+    /** Checkout/portal are available only when switched on and Stripe + at least one plan price are configured. */
     public boolean billingAvailable() {
-        return enabled && stripe.isConfigured() && !blank(proMonthlyPriceId);
+        return enabled && stripe.isConfigured() && !prices.purchasablePlans().isEmpty();
     }
 
     public boolean yearlyAvailable() {
-        return billingAvailable() && !blank(proYearlyPriceId);
+        return billingAvailable() && prices.purchasablePlans().stream().anyMatch(p -> prices.planPrice(p, true) != null);
+    }
+
+    /** Plans that can be bought online right now (have a monthly Stripe price). */
+    public java.util.List<SubscriptionPlan> purchasablePlans() {
+        return billingAvailable() ? prices.purchasablePlans() : java.util.List.of();
+    }
+
+    /** The plan self-serve trials start on. */
+    static SubscriptionPlan trialPlan() {
+        return SubscriptionPlan.TEAM;
     }
 
     // ── Trial ────────────────────────────────────────────────────────────────
 
     /**
-     * Puts a brand-new self-serve organisation on a Pro trial (no card). The lifecycle scheduler
+     * Puts a brand-new self-serve organisation on a Team trial (no card). The lifecycle scheduler
      * drops it to Free when the trial ends unless it has subscribed. No-op when trials are off.
      */
     public void startTrial(Organization org) {
@@ -90,23 +97,30 @@ public class BillingService {
                 .bulkGrandfathered(false)
                 .updatedAt(LocalDateTime.now())
                 .build());
-        org.setSubscriptionPlan(SubscriptionPlan.PROFESSIONAL);
+        org.setSubscriptionPlan(trialPlan());
         org.setPlanAssignedAt(LocalDateTime.now());
         org.setPlanAssignedBy("trial");
         org.setPlanExpiresAt(ends);
         orgRepository.save(org);
-        quotaService.applyPlanDefaults(org.getId(), SubscriptionPlan.PROFESSIONAL);
-        log.info("Started {}-day Pro trial for org {}", trialDays, org.getId());
+        quotaService.applyPlanDefaults(org.getId(), trialPlan());
+        log.info("Started {}-day {} trial for org {}", trialDays, trialPlan().label, org.getId());
     }
 
     // ── Checkout / portal ────────────────────────────────────────────────────
 
-    /** Creates a Stripe Checkout session for Pro and returns its URL. */
-    public String startCheckout(Organization org, AppUser caller, String interval) {
+    /**
+     * Creates a Stripe Checkout session for a plan and returns its URL. Team / Business add the
+     * extra-user price for active users above the plan's included users ({@link SeatSync} keeps the
+     * quantity current afterwards).
+     */
+    public String startCheckout(Organization org, AppUser caller, String planName, String interval) {
         requireAvailable();
+        SubscriptionPlan plan = parsePlan(planName);
         boolean yearly = "YEAR".equalsIgnoreCase(interval);
-        String priceId = yearly ? proYearlyPriceId : proMonthlyPriceId;
-        if (blank(priceId)) throw new IllegalArgumentException("Yearly billing isn't available yet.");
+        String priceId = prices.planPrice(plan, yearly);
+        if (blank(priceId)) {
+            throw new IllegalArgumentException(plan.label + (yearly ? " with yearly billing" : "") + " can't be bought online yet.");
+        }
 
         OrgBilling b = ensureBilling(org);
         if (b.getManagedBy() == OrgBilling.ManagedBy.STRIPE && isLive(b.getStatus())) {
@@ -119,8 +133,13 @@ public class BillingService {
             orgRepository.save(org);
         }
         String base = frontendUrl.replaceAll("/$", "");
-        return stripe.createCheckoutSession(b.getCustomerId(), priceId, org.getId(),
-                base + "/settings/billing?checkout=success", base + "/settings/billing?checkout=cancel");
+        long extraUsers = 0;
+        String seatPrice = prices.seatPrice(yearly);
+        if (plan.includedUsers > 0 && plan.defaultMaxUsers == -1 && !blank(seatPrice)) {
+            extraUsers = Math.max(0, userRepository.countByOrganizationIdAndActiveTrue(org.getId()) - plan.includedUsers);
+        }
+        return stripe.createCheckoutSession(b.getCustomerId(), priceId, extraUsers > 0 ? seatPrice : null, extraUsers,
+                org.getId(), base + "/settings/billing?checkout=success", base + "/settings/billing?checkout=cancel");
     }
 
     /** Stripe Customer Portal (card, invoices, plan change, cancel). */
@@ -203,11 +222,15 @@ public class BillingService {
                     org.getId(), b.getStatus(), source);
             return;
         }
-        String priceId  = text(sub.path("items").path("data").path(0).path("price").path("id"));
-        String interval = text(sub.path("items").path("data").path(0).path("price").path("recurring").path("interval"));
+        // The plan item is the one whose price is a plan price (a subscription can also carry the seat item).
+        JsonNode planItem = sub.path("items").path("data").path(0);
+        for (JsonNode item : sub.path("items").path("data")) {
+            if (prices.planForPrice(text(item.path("price").path("id"))) != null) { planItem = item; break; }
+        }
+        String priceId  = text(planItem.path("price").path("id"));
+        String interval = text(planItem.path("price").path("recurring").path("interval"));
         // current_period_end lives on the subscription (older API versions) or its items (newer).
-        long periodEnd  = sub.path("current_period_end").asLong(
-                sub.path("items").path("data").path(0).path("current_period_end").asLong(0));
+        long periodEnd  = sub.path("current_period_end").asLong(planItem.path("current_period_end").asLong(0));
 
         b.setManagedBy(OrgBilling.ManagedBy.STRIPE);
         b.setProvider("STRIPE");
@@ -247,7 +270,8 @@ public class BillingService {
         int n = 0;
         for (Organization org : mongoTemplate.find(q, Organization.class)) {
             long days = PlanAccessService.trialDaysLeft(org);
-            String title = "Your Pro trial ends in " + days + " day" + (days == 1 ? "" : "s") + " — upgrade to keep Pro features";
+            String plan = org.getSubscriptionPlan() != null ? org.getSubscriptionPlan().label : "Team";
+            String title = "Your " + plan + " trial ends in " + days + " day" + (days == 1 ? "" : "s") + " — choose a plan to keep " + plan + " features";
             userRepository.findByOrganizationIdAndActiveTrueAndRoleIn(org.getId(), List.of(AppUser.Role.ORG_ADMIN))
                     .forEach(u -> notificationService.notify(org.getId(), u.getId(), "billing.trial.ending", title, "/settings/billing"));
             mongoTemplate.updateFirst(new Query(Criteria.where("_id").is(org.getId())),
@@ -340,11 +364,20 @@ public class BillingService {
     }
 
     private SubscriptionPlan planForPrice(String priceId) {
-        if (priceId != null && (priceId.equals(proMonthlyPriceId) || priceId.equals(proYearlyPriceId))) {
-            return SubscriptionPlan.PROFESSIONAL;
+        SubscriptionPlan p = prices.planForPrice(priceId);
+        if (p == null) log.warn("Unknown Stripe price '{}' — plan left unchanged", priceId);
+        return p;
+    }
+
+    private static SubscriptionPlan parsePlan(String name) {
+        if (name == null || name.isBlank()) return SubscriptionPlan.TEAM;
+        try {
+            SubscriptionPlan p = SubscriptionPlan.valueOf(name.trim().toUpperCase());
+            if (!p.selfServe || p == SubscriptionPlan.FREE) throw new IllegalArgumentException();
+            return p;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Choose Starter, Team or Business.");
         }
-        log.warn("Unknown Stripe price '{}' — plan left unchanged", priceId);
-        return null;
     }
 
     private Organization findByCustomer(String customerId) {

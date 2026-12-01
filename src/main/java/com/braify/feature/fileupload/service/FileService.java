@@ -512,13 +512,13 @@ public class FileService {
 
     private void checkStorageQuota(String orgId, double additionalMb) {
         OrgQuotaConfig quotaCfg = quotaService.getConfig(orgId);
-        if (quotaCfg.getMaxStorageMb() == -1) return; // unlimited
+        long maxMb = QuotaService.storageCeilingMb(quotaCfg);   // allowance, or the overage cap on Team / Business
+        if (maxMb == -1) return; // unlimited
 
         double usedMb = fileUsageRepository.sumActiveMb(orgId);   // $group/$sum in Mongo
 
-        if (usedMb + additionalMb > quotaCfg.getMaxStorageMb()) {
-            throw new QuotaExceededException(
-                    "Storage", (long) quotaCfg.getMaxStorageMb(), (long) (usedMb + additionalMb));
+        if (usedMb + additionalMb > maxMb) {
+            throw new QuotaExceededException("Storage", maxMb, (long) (usedMb + additionalMb));
         }
     }
 

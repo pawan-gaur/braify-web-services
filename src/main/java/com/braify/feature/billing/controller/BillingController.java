@@ -12,7 +12,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -37,12 +36,6 @@ public class BillingController {
     private final OrganizationRepository orgRepository;
     private final PlanAccessService      planAccessService;
 
-    @Value("${app.billing.pro-monthly-display:$29}")
-    private String proMonthlyDisplay;
-
-    @Value("${app.billing.pro-yearly-display:$290}")
-    private String proYearlyDisplay;
-
     @Operation(summary = "What the caller's plan allows (any signed-in Braify user)")
     @GetMapping("/entitlements")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN','ORG_ADMIN','ADMIN','USER')")
@@ -61,7 +54,9 @@ public class BillingController {
         boolean trial = b != null && b.getManagedBy() == OrgBilling.ManagedBy.TRIAL;
         m.put("plan", plan(org).name());
         m.put("planLabel", plan(org).label);
+        m.put("planTier", plan(org).tier);
         m.put("bulkEnabled", planAccessService.bulkEnabled(org));
+        m.put("sendingDomainEnabled", planAccessService.sendingDomainEnabled(org));
         m.put("trial", trial);
         m.put("trialEndsAt", trial ? b.getTrialEndsAt() : null);
         m.put("trialDaysLeft", PlanAccessService.trialDaysLeft(org));
@@ -91,13 +86,14 @@ public class BillingController {
         m.put("bulkEnabled", planAccessService.bulkEnabled(org));
         m.put("billingAvailable", billingService.billingAvailable());
         m.put("yearlyAvailable", billingService.yearlyAvailable());
-        m.put("proMonthlyPrice", proMonthlyDisplay);
-        m.put("proYearlyPrice", proYearlyDisplay);
+        m.put("purchasablePlans", billingService.purchasablePlans().stream().map(Enum::name).toList());
+        m.put("overage", plan(org).overage);
         m.put("planExpiresAt", org.getPlanExpiresAt());
         return ResponseEntity.ok(m);
     }
 
-    @Operation(summary = "Start Stripe Checkout for Pro", description = "Body: `{ interval: MONTH | YEAR }`. Returns `{ url }`.")
+    @Operation(summary = "Start Stripe Checkout for a plan",
+            description = "Body: `{ plan: STARTER | TEAM | BUSINESS, interval: MONTH | YEAR }`. Returns `{ url }`.")
     @PostMapping("/checkout")
     @PreAuthorize("hasRole('ORG_ADMIN')")
     public ResponseEntity<Map<String, String>> checkout(@RequestBody(required = false) Map<String, String> body,
@@ -105,7 +101,8 @@ public class BillingController {
         AppUser u = user(auth);
         Organization org = requireOrg(u.getOrganizationId());
         String interval = body != null ? body.getOrDefault("interval", "MONTH") : "MONTH";
-        return ResponseEntity.ok(Map.of("url", billingService.startCheckout(org, u, interval)));
+        String plan = body != null ? body.getOrDefault("plan", "TEAM") : "TEAM";
+        return ResponseEntity.ok(Map.of("url", billingService.startCheckout(org, u, plan, interval)));
     }
 
     @Operation(summary = "Open the Stripe Customer Portal", description = "Returns `{ url }`.")

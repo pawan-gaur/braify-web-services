@@ -22,15 +22,33 @@ public class PlanAccessService {
     private final OrganizationRepository orgRepository;
 
     /**
-     * Bulk email campaigns and bulk e-sign are paid features. Organisations that existed before
-     * plan gating ({@code billing.bulkGrandfathered}) keep them on Free. Platform Admins
+     * Bulk email campaigns and bulk e-sign are Team-level features (Team, Business, Pay as you go,
+     * Enterprise and the legacy Pro). Organisations that existed before plan gating
+     * ({@code billing.bulkGrandfathered}) keep them on any plan. Platform Admins
      * ({@code orgId == null}) are never gated.
      */
     public boolean bulkEnabled(Organization org) {
         if (org == null) return true;
-        if (org.getSubscriptionPlan() != null && org.getSubscriptionPlan() != SubscriptionPlan.FREE) return true;
+        if (plan(org).hasTeamFeatures()) return true;
         OrgBilling b = org.getBilling();
         return b == null || b.isBulkGrandfathered();   // null = predates billing (grandfathered)
+    }
+
+    /** Sending email from the organisation's own domain: same rule as bulk features. */
+    public boolean sendingDomainEnabled(Organization org) {
+        return bulkEnabled(org);
+    }
+
+    public void requireSendingDomain(String orgId) {
+        if (orgId == null) return;
+        Organization org = orgRepository.findById(orgId).orElse(null);
+        if (!sendingDomainEnabled(org)) {
+            throw new UpgradeRequiredException("Sending from your own domain is available on the Team plan and above.");
+        }
+    }
+
+    private static SubscriptionPlan plan(Organization org) {
+        return org.getSubscriptionPlan() != null ? org.getSubscriptionPlan() : SubscriptionPlan.FREE;
     }
 
     /** Throws {@link UpgradeRequiredException} unless the org may use bulk features. */
@@ -39,7 +57,7 @@ public class PlanAccessService {
         Organization org = orgRepository.findById(orgId).orElse(null);
         if (!bulkEnabled(org)) {
             throw new UpgradeRequiredException(
-                    "Bulk sending is available on the Pro plan. Upgrade to send campaigns and bulk e-sign requests.");
+                    "Bulk sending is available on the Team plan and above. Upgrade to send campaigns and bulk e-sign requests.");
         }
     }
 
@@ -58,7 +76,7 @@ public class PlanAccessService {
         Organization org = orgRepository.findById(orgId).orElse(null);
         if (!webhooksEnabled(org)) {
             throw new UpgradeRequiredException(
-                    "Webhooks and integrations (Zapier, Make, your own systems) are available on the Pro plan.");
+                    "Webhooks and integrations (Zapier, Make, your own systems) are available on the Team plan and above.");
         }
     }
 

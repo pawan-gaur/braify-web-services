@@ -63,7 +63,7 @@ public class PdfBulkService {
         }
         // Fail fast when the month's remaining documents can't cover the whole sheet
         // (each PDF still counts individually while the job runs).
-        quotaService.checkEsignBulkCapacity(orgId, rows.size());
+        quotaService.checkPdfBulkCapacity(orgId, rows.size());
 
         String label = trim(req.label(), 120);
         String base = (label != null && !label.isBlank() ? label : template.getName())

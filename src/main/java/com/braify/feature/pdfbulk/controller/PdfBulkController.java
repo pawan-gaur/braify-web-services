@@ -30,7 +30,7 @@ public class PdfBulkController {
     @Operation(summary = "Start a bulk PDF job",
                description = "Body: `{ templateId, rows: [{column: value, …}], filenamePattern?, label? }`. " +
                              "`filenamePattern` may use `{{column}}` and `{{row}}`. Up to " + PdfBulkService.MAX_ROWS + " rows; " +
-                             "each PDF counts toward the monthly document quota. Pro plan.")
+                             "each PDF counts toward the monthly PDF allowance. Team plan and above.")
     @PostMapping
     public PdfBulkJob create(@RequestBody PdfBulkService.CreateRequest body, @AuthenticationPrincipal UserDetailsImpl principal) {
         return service.create(body, principal);

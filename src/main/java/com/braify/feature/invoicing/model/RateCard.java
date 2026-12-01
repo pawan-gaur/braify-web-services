@@ -48,6 +48,13 @@ public class RateCard {
     @Builder.Default
     private BigDecimal monthlyFee = BigDecimal.ZERO;
 
+    /**
+     * Minimum charged per month (prorated like the fee): when fee + usage for a month comes to less,
+     * a top-up line makes up the difference. 0 = none (Pay as you go uses $20).
+     */
+    @Builder.Default
+    private BigDecimal minimumMonthly = BigDecimal.ZERO;
+
     /** Priced usage; a metric missing or disabled here is not charged. */
     @Builder.Default
     private Map<BillingMetric, MetricPrice> metrics = new EnumMap<>(BillingMetric.class);

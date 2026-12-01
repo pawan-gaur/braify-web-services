@@ -474,7 +474,7 @@ public class ESignEmailService implements InternalTemplateProvider {
      */
     private String growthCta(String orgId) {
         boolean free = orgId == null || orgRepo.findById(orgId)
-                .map(o -> o.getSubscriptionPlan() == null || o.getSubscriptionPlan() == com.braify.shared.SubscriptionPlan.FREE)
+                .map(o -> o.getSubscriptionPlan() == null || o.getSubscriptionPlan().showsBraifyPromotion())
                 .orElse(true);
         if (!free) return "";
         String url = baseUrl.replaceAll("/$", "") + "/get-started?ref=esign-email";

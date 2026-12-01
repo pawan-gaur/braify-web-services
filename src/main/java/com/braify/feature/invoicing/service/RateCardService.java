@@ -156,10 +156,11 @@ public class RateCardService {
 
     private static RateCard copyPrices(RateCard from, RateCard to) {
         RateCard v = RateCard.builder().currency(from.getCurrency()).monthlyFee(from.getMonthlyFee())
-                .metrics(from.getMetrics()).build();
+                .minimumMonthly(from.getMinimumMonthly()).metrics(from.getMetrics()).build();
         BillingValidation.rateCard(v);
         to.setCurrency(v.getCurrency());
         to.setMonthlyFee(v.getMonthlyFee());
+        to.setMinimumMonthly(v.getMinimumMonthly());
         to.setMetrics(v.getMetrics());
         return to;
     }
@@ -173,6 +174,7 @@ public class RateCardService {
 
     private static Map<String, Object> summary(RateCard c) {
         return Map.of("currency", c.getCurrency(), "monthlyFee", c.getMonthlyFee().toPlainString(),
+                "minimumMonthly", c.getMinimumMonthly() != null ? c.getMinimumMonthly().toPlainString() : "0",
                 "metrics", c.getMetrics().keySet().toString());
     }
 
