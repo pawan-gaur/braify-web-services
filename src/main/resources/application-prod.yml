@@ -52,7 +52,7 @@ app:
   # Set ENCRYPTION_SECRET in the systemd .env file — never hard-code in production.
   encryption:
     secret: "${ENCRYPTION_SECRET}"
-  frontend-url: "${APP_FRONTEND_URL:https://braify.com}"
+  frontend-url: "${APP_FRONTEND_URL:${APP_BASE_URL:https://braify.com}}"
   base-url: "${APP_BASE_URL:https://braify.com}"
   # Refresh cookie is only sent over HTTPS in production.
   cookie-secure: true
@@ -79,6 +79,9 @@ springdoc:
 
 # Resend Configuration
 resend:
+  # Full-access Resend key used to add / verify organisation sending domains. Falls back to the
+  # platform Resend key (a sending-only key can't manage domains).
+  admin-api-key: "${RESEND_ADMIN_API_KEY:}"
   api-key: "${RESEND_API_KEY:${RESEND_KEY:}}"
   from-email: "${RESEND_FROM_EMAIL}"
   # Optional separate sender for sign-in codes — use a different subdomain than bulk/marketing mail

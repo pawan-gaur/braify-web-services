@@ -209,4 +209,27 @@ class SupportTicketRecorderTest {
         assertThat(t.get(0).getFingerprint()).isNotEqualTo(t.get(1).getFingerprint());
         assertThat(t.get(0).getFeature()).isEqualTo("Background job › A");
     }
+
+    @Test void databaseOutagesFromAnyPlaceShareOneTicket() {
+        ticketLookups(null, null);
+        Throwable down = new org.springframework.dao.DataAccessResourceFailureException("Timed out",
+                new com.mongodb.MongoTimeoutException("Timed out after 30000 ms while waiting for a server"));
+        Throwable socket = new com.mongodb.MongoSocketOpenException("Exception opening socket", new com.mongodb.ServerAddress("db.example", 27017));
+        recorder.record(new ErrorEvent("ERR-RRRRRR", LocalDateTime.now(), SupportTicket.Kind.JOB, down,
+                null, null, null, "Background job", "Bulk email scheduling", "Bulk email scheduling", ActorType.SYSTEM,
+                null, null, null, null, null, null, null, null, null));
+        ErrorEvent req = userEvent("ERR-SSSSSS");
+        recorder.record(new ErrorEvent(req.reference(), req.occurredAt(), req.kind(), socket, req.httpMethod(), req.endpoint(), 500,
+                req.area(), req.action(), null, req.actorType(), req.userId(), req.userEmail(), req.userName(), req.role(), req.orgId(),
+                null, null, null, null));
+        List<SupportTicket> t = inserted(SupportTicket.class);
+        assertThat(t).hasSize(2);
+        assertThat(t.get(0).getFingerprint()).isEqualTo(t.get(1).getFingerprint());
+        assertThat(t.get(0).getFeature()).isEqualTo("Infrastructure › Database unreachable");
+        assertThat(t.get(0).getJobName()).isNull();
+        // Each occurrence still says where it happened.
+        List<SupportTicketOccurrence> o = inserted(SupportTicketOccurrence.class);
+        assertThat(o.get(0).getJobName()).isEqualTo("Bulk email scheduling");
+        assertThat(o.get(1).getEndpoint()).isEqualTo("/api/esign/documents/{id}/send");
+    }
 }

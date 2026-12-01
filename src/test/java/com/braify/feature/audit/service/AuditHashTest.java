@@ -17,7 +17,9 @@ class AuditHashTest {
         assertThat(AuditLogService.chainTimestamp(now, null))
                 .isEqualTo(LocalDateTime.of(2026, 11, 28, 2, 30, 0, 707_000_000));
         LocalDateTime later = now.plusSeconds(5).truncatedTo(ChronoUnit.MILLIS);
-        assertThat(AuditLogService.chainTimestamp(now, later)).isEqualTo(later);
+        assertThat(AuditLogService.chainTimestamp(now, later)).isEqualTo(later.plusNanos(1_000_000));   // strictly after
+        LocalDateTime same = now.truncatedTo(ChronoUnit.MILLIS);
+        assertThat(AuditLogService.chainTimestamp(now, same)).isEqualTo(same.plusNanos(1_000_000));     // no ties
     }
 
     /** The bug: Mongo keeps milliseconds only, so a hash over a microsecond timestamp never re-verifies. */

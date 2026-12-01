@@ -62,7 +62,9 @@ app:
   # The key is hashed with SHA-256 internally so any length works, but use 32+ characters.
   encryption:
     secret: "${ENCRYPTION_SECRET}"
-  frontend-url: "${APP_FRONTEND_URL:http://localhost:5173}"
+  # Links in emails (invites, password resets, support alerts, billing returns). Falls back to
+  # APP_BASE_URL, so a server that only sets APP_BASE_URL never mails localhost links.
+  frontend-url: "${APP_FRONTEND_URL:${APP_BASE_URL:http://localhost:5173}}"
   base-url: "${APP_BASE_URL:http://localhost:5173}"
   cors:
     allowed-origins: "${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}"
@@ -138,6 +140,9 @@ stripe:
   webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
 
 resend:
+  # Full-access Resend key used to add / verify organisation sending domains. Falls back to the
+  # platform Resend key (a sending-only key can't manage domains).
+  admin-api-key: "${RESEND_ADMIN_API_KEY:}"
   # RESEND_API_KEY everywhere; RESEND_KEY still accepted for older env files.
   api-key: "${RESEND_API_KEY:${RESEND_KEY:}}"
   from-email: "${RESEND_FROM_EMAIL}"
