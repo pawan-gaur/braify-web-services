@@ -32,6 +32,7 @@ public class EmailConfigResolver {
     private final OrganizationRepository              orgRepository;
     private final PlatformProviderDefaultsRepository  platformDefaultsRepository;
     private final EncryptionService                   encryptionService;
+    private final com.braify.feature.emaildomain.repository.OrgSendingDomainRepository sendingDomains;
 
     @Value("${resend.api-key:}")
     private String envResendApiKey;
@@ -50,8 +51,43 @@ public class EmailConfigResolver {
                     .map(o -> o.getEmailConfig()).orElse(null);
             ResolvedEmailConfig org = toResolved(orgCfg, ResolvedEmailConfig.Source.ORG);
             if (isComplete(org)) return org;
-        }
 
+            // 1b. The organisation's verified domain, sent through the platform's Resend account.
+            ResolvedEmailConfig domain = orgDomain(orgId);
+            if (domain != null) return domain;
+        }
+        return resolvePlatform();
+    }
+
+    /**
+     * The org's verified sending domain on the platform Resend account, or null (not set up, not
+     * verified, turned off, or the platform has no Resend key) — then the platform sender is used.
+     */
+    ResolvedEmailConfig orgDomain(String orgId) {
+        var d = sendingDomains.findByOrgId(orgId).orElse(null);
+        if (d == null || !d.isEnabled() || d.getStatus() != com.braify.feature.emaildomain.model.OrgSendingDomain.Status.VERIFIED
+                || isBlank(d.getFromEmail())) return null;
+        String key = platformResendKey();
+        if (key == null) return null;
+        return new ResolvedEmailConfig(EmailProvider.RESEND, d.getFromEmail(), d.getFromName(), d.getReplyTo(), key,
+                null, null, null, null, null, null, true, ResolvedEmailConfig.Source.ORG_DOMAIN);
+    }
+
+    /**
+     * The platform's Resend API key: the platform default's when it is Resend, else the built-in
+     * env key (if that fallback is on). Null when the platform doesn't send through Resend.
+     */
+    public String platformResendKey() {
+        PlatformProviderDefaults defaults = platformDefaultsRepository.findById(PlatformProviderDefaults.SINGLETON_ID).orElse(null);
+        ResolvedEmailConfig platform = toResolved(defaults != null ? defaults.getEmail() : null, ResolvedEmailConfig.Source.PLATFORM);
+        if (isComplete(platform) && platform.provider() == EmailProvider.RESEND) return platform.apiKey();
+        if (isComplete(platform)) return null;   // platform sends through another provider
+        boolean envEnabled = defaults == null || defaults.getEmailEnvFallbackEnabled() == null || defaults.getEmailEnvFallbackEnabled();
+        return envEnabled && !isBlank(envResendApiKey) ? envResendApiKey.trim() : null;
+    }
+
+    /** Platform default → built-in env Resend (skips every org layer). */
+    public ResolvedEmailConfig resolvePlatform() {
         // 2. Platform default (and read the env-fallback toggle from the same doc)
         PlatformProviderDefaults defaults = platformDefaultsRepository
                 .findById(PlatformProviderDefaults.SINGLETON_ID)

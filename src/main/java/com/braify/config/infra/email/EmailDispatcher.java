@@ -40,6 +40,7 @@ public class EmailDispatcher {
 
     private final EmailConfigResolver  configResolver;
     private final EmailSenderFactory   senderFactory;
+    private final com.braify.feature.emaildomain.service.SendingDomainHealth sendingDomainHealth;
 
     /**
      * Optional sender address for transactional mail (sign-in codes) — use a different subdomain
@@ -245,7 +246,21 @@ public class EmailDispatcher {
                 cfg.fromEmail(), fromName, cfg.replyTo(),
                 email, cleanCc(email, ccEmails), subject, html, attachments);
 
-        EmailSendResult result = senderFactory.get(cfg.provider()).send(cfg, message);
+        EmailSendResult result;
+        try {
+            result = senderFactory.get(cfg.provider()).send(cfg, message);
+        } catch (RuntimeException e) {
+            // The org's own domain was rejected (DNS removed, domain deleted in Resend…): stop using
+            // it and deliver this email from the platform sender instead — nothing was sent yet.
+            if (cfg.source() != ResolvedEmailConfig.Source.ORG_DOMAIN
+                    || !com.braify.feature.emaildomain.service.SendingDomainHealth.isDomainProblem(e)) throw e;
+            sendingDomainHealth.markRejected(orgId, e.getMessage());
+            ResolvedEmailConfig fb = configResolver.resolvePlatform();
+            OutboundEmail retry = new OutboundEmail(fb.fromEmail(), !isBlank(senderDisplayName) ? senderDisplayName.trim() : fb.fromName(),
+                    cfg.replyTo() != null ? cfg.replyTo() : fb.replyTo(), email, cleanCc(email, ccEmails), subject, html, attachments);
+            result = senderFactory.get(fb.provider()).send(fb, retry);
+            cfg = fb;
+        }
         log.debug("Email dispatched via {} (source={}) to {}", cfg.provider(), cfg.source(), email);
         return result;
     }

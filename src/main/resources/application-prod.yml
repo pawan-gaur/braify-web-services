@@ -79,6 +79,9 @@ springdoc:
 
 # Resend Configuration
 resend:
+  # Full-access Resend key used to add / verify organisation sending domains. Falls back to the
+  # platform Resend key (a sending-only key can't manage domains).
+  admin-api-key: "${RESEND_ADMIN_API_KEY:}"
   api-key: "${RESEND_API_KEY:${RESEND_KEY:}}"
   from-email: "${RESEND_FROM_EMAIL}"
   # Optional separate sender for sign-in codes — use a different subdomain than bulk/marketing mail

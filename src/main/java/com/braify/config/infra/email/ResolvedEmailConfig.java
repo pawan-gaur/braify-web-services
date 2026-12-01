@@ -22,6 +22,9 @@ public record ResolvedEmailConfig(
         boolean smtpStartTls,
         Source source
 ) {
-    /** Which layer of the fallback chain supplied this config. */
-    public enum Source { ORG, PLATFORM, ENV }
+    /**
+     * Which layer of the fallback chain supplied this config. ORG_DOMAIN = the organisation's own
+     * verified domain sent through the platform's Resend account.
+     */
+    public enum Source { ORG, ORG_DOMAIN, PLATFORM, ENV }
 }
