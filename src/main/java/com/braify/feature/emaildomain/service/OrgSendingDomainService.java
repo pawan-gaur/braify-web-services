@@ -57,6 +57,7 @@ public class OrgSendingDomainService {
     private final EmailSenderFactory senders;
     private final EmailLogService emailLog;
     private final AuditLogService audit;
+    private final com.braify.feature.billing.service.PlanAccessService planAccess;
 
     @Value("${resend.admin-api-key:}")
     private String adminApiKey;
@@ -84,6 +85,8 @@ public class OrgSendingDomainService {
 
     public OrgSendingDomain add(String orgId, AddRequest req, AppUser caller) {
         requireAccess(orgId, caller);
+        // Team plan and above for Org Admins; a Platform Admin can set one up for any org (onboarding).
+        if (caller.getRole() != AppUser.Role.PLATFORM_ADMIN) planAccess.requireSendingDomain(orgId);
         if (repo.findByOrgId(orgId).isPresent()) {
             throw new IllegalStateException("This organisation already has a sending domain. Remove it first to use another one.");
         }

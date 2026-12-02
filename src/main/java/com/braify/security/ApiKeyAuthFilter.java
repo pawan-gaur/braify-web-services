@@ -46,6 +46,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private final OrgApiKeyService orgApiKeyService;
     private final com.braify.feature.quota.service.QuotaService quotaService;
     private final OrgFeatureAccessService featureAccess;
+    private final com.braify.feature.traffic.service.AccessEventService accessEvents;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -143,6 +144,9 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                     request.getMethod(),
                     HttpServletResponse.SC_OK   // optimistic; actual code logged in controller if needed
             );
+
+            accessEvents.apiCall(key.getOrgId(), key.getKeyPrefix(), request.getMethod(), path,
+                    com.braify.shared.ClientIp.of(request), request.getHeader("User-Agent"));
 
             chain.doFilter(request, response);
 

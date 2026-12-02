@@ -179,6 +179,12 @@
             <artifactId>poi-ooxml</artifactId>
             <version>5.2.5</version>
         </dependency>
+        <!-- IP → country / region / city from a local .mmdb file (DB-IP Lite), access analytics -->
+        <dependency>
+            <groupId>com.maxmind.db</groupId>
+            <artifactId>maxmind-db</artifactId>
+            <version>3.1.0</version>
+        </dependency>
 
     </dependencies>
 

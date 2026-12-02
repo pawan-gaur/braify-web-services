@@ -53,6 +53,8 @@ public class QuotaService {
     private final com.braify.feature.emaillog.service.EmailCounts emailCounts;
     /** Daily billing ledger: mirrors every counter increment below (best-effort). */
     private final com.braify.feature.invoicing.service.UsageLedger usageLedger;
+    /** 80% / 100% allowance alerts to Org Admins. */
+    private final UsageAlertService usageAlerts;
 
     /** Current actor for audit fields on upserted usage docs (userId, "api-key:…", or "system"). */
     private String currentActor() {
@@ -73,6 +75,11 @@ public class QuotaService {
         config.setMaxStorageMb(plan.defaultMaxStorageMb);
         config.setMaxApiCallsPerMonth(plan.defaultMaxApiCallsPerMonth);
         config.setMaxSmsPerMonth(plan.defaultMaxSmsPerMonth);
+        config.setMaxEsignPerMonth(plan.defaultMaxEsignPerMonth);
+        config.setMaxEmailsPerMonth(plan.defaultMaxEmailsPerMonth);
+        config.setIncludedUsers(plan.includedUsers);
+        config.setAllowOverage(plan.overage);
+        config.setOverageCapFactor(null);
         config.setOverridden(false);
         config.setUpdatedBy("plan-assignment");
         quotaConfigRepo.save(config);
@@ -92,6 +99,14 @@ public class QuotaService {
         config.setMaxStorageMb(atLeast(config.getMaxStorageMb(), plan.defaultMaxStorageMb));
         config.setMaxApiCallsPerMonth((int) atLeast(config.getMaxApiCallsPerMonth(), plan.defaultMaxApiCallsPerMonth));
         config.setMaxSmsPerMonth((int) atLeast(smsLimit(config), plan.defaultMaxSmsPerMonth));
+        if (plan.defaultMaxEsignPerMonth != null) {
+            // Separate e-sign allowance; a config still on the shared pool takes the plan's value.
+            config.setMaxEsignPerMonth(config.getMaxEsignPerMonth() == null ? plan.defaultMaxEsignPerMonth
+                    : (int) atLeast(config.getMaxEsignPerMonth(), plan.defaultMaxEsignPerMonth));
+        }
+        config.setMaxEmailsPerMonth((int) atLeast(emailLimit(config), plan.defaultMaxEmailsPerMonth));
+        config.setIncludedUsers((int) atLeast(includedUsers(config), plan.includedUsers));
+        config.setAllowOverage(plan.overage);   // billing model follows the plan
         config.setUpdatedBy("plan-change (override kept)");
         quotaConfigRepo.save(config);
         log.info("Plan '{}' applied to org '{}' keeping its custom quota override", plan, orgId);
@@ -100,6 +115,40 @@ public class QuotaService {
     /** Monthly SMS allowance; configs from before SMS limits existed get the Professional default. */
     public static int smsLimit(OrgQuotaConfig cfg) {
         return cfg.getMaxSmsPerMonth() != null ? cfg.getMaxSmsPerMonth() : SubscriptionPlan.PROFESSIONAL.defaultMaxSmsPerMonth;
+    }
+
+    /** Emails included per month (-1 = unlimited; configs from before email allowances: unlimited). */
+    public static int emailLimit(OrgQuotaConfig cfg) {
+        return cfg.getMaxEmailsPerMonth() != null ? cfg.getMaxEmailsPerMonth() : -1;
+    }
+
+    /** Users included in the price (defaults to the user limit). */
+    public static int includedUsers(OrgQuotaConfig cfg) {
+        return cfg.getIncludedUsers() != null ? cfg.getIncludedUsers() : cfg.getMaxUsers();
+    }
+
+    /** PDFs and e-sign sends share {@code maxDocsPerMonth} (legacy configs and the legacy Pro plan). */
+    public static boolean sharedDocsPool(OrgQuotaConfig cfg) {
+        return cfg.getMaxEsignPerMonth() == null;
+    }
+
+    /**
+     * Hard stop for a metered allowance (-1 = none). Without overage it is the allowance itself.
+     * With overage, usage continues to allowance × cap factor (default
+     * {@link SubscriptionPlan#OVERAGE_CAP_FACTOR}; 0 = no cap); an allowance of 0 (Pay as you go)
+     * has no cap.
+     */
+    public static long ceiling(long allowance, OrgQuotaConfig cfg) {
+        if (allowance == -1) return -1;
+        if (!cfg.isAllowOverage()) return allowance;
+        int factor = cfg.getOverageCapFactor() != null ? cfg.getOverageCapFactor() : SubscriptionPlan.OVERAGE_CAP_FACTOR;
+        if (factor <= 0 || allowance == 0) return -1;
+        return allowance * factor;
+    }
+
+    /** Storage limit enforced on upload (MB, -1 = unlimited) — the allowance, or the overage cap. */
+    public static long storageCeilingMb(OrgQuotaConfig cfg) {
+        return ceiling(cfg.getMaxStorageMb(), cfg);
     }
 
     /** The larger of two limits, where -1 means unlimited. */
@@ -119,6 +168,16 @@ public class QuotaService {
         config.setMaxStorageMb(req.getMaxStorageMb());
         config.setMaxApiCallsPerMonth(req.getMaxApiCallsPerMonth());
         if (req.getMaxSmsPerMonth() != null) config.setMaxSmsPerMonth(req.getMaxSmsPerMonth());
+        if (req.getMaxEsignPerMonth() != null) config.setMaxEsignPerMonth(req.getMaxEsignPerMonth());
+        if (req.getMaxEmailsPerMonth() != null) config.setMaxEmailsPerMonth(req.getMaxEmailsPerMonth());
+        if (req.getIncludedUsers() != null) config.setIncludedUsers(req.getIncludedUsers());
+        if (req.getAllowOverage() != null) config.setAllowOverage(req.getAllowOverage());
+        if (req.getOverageCapFactor() != null) {
+            if (req.getOverageCapFactor() < 0 || req.getOverageCapFactor() > 100) {
+                throw new IllegalArgumentException("Overage cap must be between 0 (no cap) and 100× the allowance");
+            }
+            config.setOverageCapFactor(req.getOverageCapFactor());
+        }
         config.setOverridden(true);
         config.setUpdatedBy(performedBy);
         return quotaConfigRepo.save(config);
@@ -144,35 +203,61 @@ public class QuotaService {
     }
 
     /**
-     * Atomically checks and increments the monthly document counter.
-     * Call this BEFORE generating a PDF.
+     * Atomically checks and counts one generated PDF. Call this BEFORE generating a PDF.
      *
-     * @throws QuotaExceededException if the monthly document limit has been reached.
+     * @throws QuotaExceededException at the monthly PDF limit (or the overage safety cap).
      */
     public void checkAndIncrementDocs(String orgId) {
         if (orgId == null) return;
-        incrementDocsPool(orgId, "docsGenerated");
+        OrgQuotaConfig cfg = getConfig(orgId);
+        if (sharedDocsPool(cfg)) { incrementDocsPool(orgId, "docsGenerated", cfg); return; }
+        consume(orgId, cfg, "docsGenerated", cfg.getMaxDocsPerMonth(), "Monthly PDFs", "pdfs", "PDFs");
     }
 
     /**
-     * Docs and e-sign sends share {@code maxDocsPerMonth}. The limit check and the increment are
-     * one conditional findAndModify ({@code $expr: docsGenerated + esignSent < max}), so parallel
-     * requests can't overshoot the limit.
+     * Legacy shared pool: PDFs and e-sign sends together under {@code maxDocsPerMonth}. The limit
+     * check and the increment are one conditional findAndModify
+     * ({@code $expr: docsGenerated + esignSent < max}), so parallel requests can't overshoot.
      */
-    private void incrementDocsPool(String orgId, String field) {
-        int max = getConfig(orgId).getMaxDocsPerMonth();
-        if (max == -1) { incrementField(orgId, field); return; }
-        if (!incrementIfBelow(orgId, field, max, "docsGenerated", "esignSent")) {
+    private void incrementDocsPool(String orgId, String field, OrgQuotaConfig cfg) {
+        long max = ceiling(cfg.getMaxDocsPerMonth(), cfg);
+        OrgUsage u = max == -1 ? incrementField(orgId, field) : incrementIfBelow(orgId, field, max, "docsGenerated", "esignSent");
+        if (u == null) {
             OrgUsage current = getCurrentUsage(orgId);
             throw new QuotaExceededException("Monthly documents", max, current.getDocsGenerated() + current.getEsignSent());
         }
+        usageAlerts.check(orgId, "docs", "documents", u.getDocsGenerated() + u.getEsignSent(), cfg.getMaxDocsPerMonth(), cfg.isAllowOverage());
+    }
+
+    /**
+     * Counts one unit of {@code field} if under its hard stop ({@link #ceiling}); alerts at 80% / 100%
+     * of the allowance.
+     *
+     * @throws QuotaExceededException at the hard stop
+     */
+    private void consume(String orgId, OrgQuotaConfig cfg, String field, long allowance, String quotaType, String alertKey, String label) {
+        long max = ceiling(allowance, cfg);
+        OrgUsage u = max == -1 ? incrementField(orgId, field) : incrementIfBelow(orgId, field, max, field);
+        if (u == null) throw new QuotaExceededException(quotaType, max, max);
+        usageAlerts.check(orgId, alertKey, label, counter(u, field), allowance, cfg.isAllowOverage());
+    }
+
+    private static long counter(OrgUsage u, String field) {
+        return switch (field) {
+            case "docsGenerated" -> u.getDocsGenerated();
+            case "esignSent"     -> u.getEsignSent();
+            case "apiCalls"      -> u.getApiCalls();
+            case "smsSent"       -> u.getSmsSent();
+            default -> 0;
+        };
     }
 
     /**
      * Atomically increments {@code field} on this month's usage row only while the sum of
-     * {@code countedFields} is below {@code limit}. Returns false (nothing changed) at the limit.
+     * {@code countedFields} is below {@code limit}. Returns the updated row, or null (nothing
+     * changed) at the limit.
      */
-    boolean incrementIfBelow(String orgId, String field, long limit, String... countedFields) {
+    OrgUsage incrementIfBelow(String orgId, String field, long limit, String... countedFields) {
         LocalDate now = LocalDate.now();
         ensureUsageRow(orgId, now);
         List<Object> addends = new ArrayList<>();
@@ -184,7 +269,7 @@ public class QuotaService {
         OrgUsage updated = mongoTemplate.findAndModify(new org.springframework.data.mongodb.core.query.BasicQuery(filter),
                 new Update().inc(field, 1), FindAndModifyOptions.options().returnNew(true), OrgUsage.class);
         if (updated != null) usageLedger.recordQuotaIncrement(orgId, field, 1);
-        return updated != null;
+        return updated;
     }
 
     /** Creates this month's usage row if missing (idempotent; the unique index stops duplicates). */
@@ -222,14 +307,31 @@ public class QuotaService {
     public void checkEsignBulkCapacity(String orgId, int count) {
         if (orgId == null || count <= 0) return;
         OrgQuotaConfig cfg = getConfig(orgId);
-        if (cfg.getMaxDocsPerMonth() == -1) return; // unlimited
         OrgUsage current = getCurrentUsage(orgId);
-        long used      = current.getDocsGenerated() + current.getEsignSent();
-        long remaining = cfg.getMaxDocsPerMonth() - used;
+        if (sharedDocsPool(cfg)) {
+            requireCapacity(ceiling(cfg.getMaxDocsPerMonth(), cfg), current.getDocsGenerated() + current.getEsignSent(), count, "Monthly documents");
+        } else {
+            requireCapacity(ceiling(cfg.getMaxEsignPerMonth(), cfg), current.getEsignSent(), count, "Monthly e-sign documents");
+        }
+    }
+
+    /** Pre-flight check for bulk PDF generation (advisory, like {@link #checkEsignBulkCapacity}). */
+    public void checkPdfBulkCapacity(String orgId, int count) {
+        if (orgId == null || count <= 0) return;
+        OrgQuotaConfig cfg = getConfig(orgId);
+        OrgUsage current = getCurrentUsage(orgId);
+        if (sharedDocsPool(cfg)) {
+            requireCapacity(ceiling(cfg.getMaxDocsPerMonth(), cfg), current.getDocsGenerated() + current.getEsignSent(), count, "Monthly documents");
+        } else {
+            requireCapacity(ceiling(cfg.getMaxDocsPerMonth(), cfg), current.getDocsGenerated(), count, "Monthly PDFs");
+        }
+    }
+
+    private static void requireCapacity(long max, long used, int count, String quotaType) {
+        if (max == -1) return;
+        long remaining = Math.max(0, max - used);
         if (remaining < count) {
-            throw new QuotaExceededException(
-                    "Monthly documents (bulk send — need " + count + ", have " + remaining + " remaining)",
-                    cfg.getMaxDocsPerMonth(), used);
+            throw new QuotaExceededException(quotaType + " (bulk send — need " + count + ", have " + remaining + " remaining)", max, used);
         }
     }
 
@@ -241,7 +343,9 @@ public class QuotaService {
      */
     public void checkAndIncrementEsign(String orgId) {
         if (orgId == null) return;
-        incrementDocsPool(orgId, "esignSent");
+        OrgQuotaConfig cfg = getConfig(orgId);
+        if (sharedDocsPool(cfg)) { incrementDocsPool(orgId, "esignSent", cfg); return; }
+        consume(orgId, cfg, "esignSent", cfg.getMaxEsignPerMonth(), "Monthly e-sign documents", "esign", "e-sign documents");
     }
 
     /**
@@ -250,10 +354,17 @@ public class QuotaService {
      * @return {@code null} when the call is allowed (and counted), otherwise a user-facing message
      */
     public String tryConsumeApiCall(String orgId) {
-        int limit = getConfig(orgId).getMaxApiCallsPerMonth();
-        if (limit == -1) { incrementField(orgId, "apiCalls"); return null; }
-        if (incrementIfBelow(orgId, "apiCalls", limit, "apiCalls")) return null;
-        return "Monthly API call limit reached (" + limit + "/" + limit + "). Upgrade your plan for more.";
+        OrgQuotaConfig cfg = getConfig(orgId);
+        int allowance = cfg.getMaxApiCallsPerMonth();
+        long max = ceiling(allowance, cfg);
+        OrgUsage u = max == -1 ? incrementField(orgId, "apiCalls") : incrementIfBelow(orgId, "apiCalls", max, "apiCalls");
+        if (u == null) {
+            return cfg.isAllowOverage()
+                    ? "Monthly API call safety cap reached (" + max + "). Contact support to raise it."
+                    : "Monthly API call limit reached (" + max + "/" + max + "). Upgrade your plan for more.";
+        }
+        usageAlerts.check(orgId, "api", "API calls", u.getApiCalls(), allowance, cfg.isAllowOverage());
+        return null;
     }
 
     /**
@@ -265,7 +376,7 @@ public class QuotaService {
         if (orgId == null) return true;
         int limit = smsLimit(getConfig(orgId));
         if (limit == -1) { incrementField(orgId, "smsSent"); return true; }
-        return incrementIfBelow(orgId, "smsSent", limit, "smsSent");
+        return incrementIfBelow(orgId, "smsSent", limit, "smsSent") != null;
     }
 
     /** Fire-and-forget API call counter increment — no enforcement. */
@@ -317,7 +428,7 @@ public class QuotaService {
      * message when the limit is reached, otherwise {@code null}.
      */
     public String apiCallLimitMessage(String orgId) {
-        int limit = getConfig(orgId).getMaxApiCallsPerMonth();
+        long limit = ceiling(getConfig(orgId).getMaxApiCallsPerMonth(), getConfig(orgId));
         if (limit == -1) return null;
         long used = getCurrentUsage(orgId).getApiCalls();
         return used >= limit
@@ -360,6 +471,11 @@ public class QuotaService {
                 .maxStorageMb(cfg.getMaxStorageMb())
                 .maxApiCallsPerMonth(cfg.getMaxApiCallsPerMonth())
                 .maxSmsPerMonth(smsLimit(cfg))
+                .maxEsignPerMonth(cfg.getMaxEsignPerMonth())
+                .maxEmailsPerMonth(emailLimit(cfg))
+                .includedUsers(includedUsers(cfg))
+                .allowOverage(cfg.isAllowOverage())
+                .overageCapFactor(cfg.getOverageCapFactor() != null ? cfg.getOverageCapFactor() : SubscriptionPlan.OVERAGE_CAP_FACTOR)
                 .overridden(cfg.isOverridden())
                 .currentUsers(users)
                 .currentDocsThisMonth(usage.getDocsGenerated())
@@ -369,7 +485,9 @@ public class QuotaService {
                 .currentEmailsThisMonth(emailsThisMonth(orgId))
                 .currentSmsThisMonth(usage.getSmsSent())
                 .usersPercent(pct(users, cfg.getMaxUsers()))
-                .docsPercent(pct(usage.getDocsGenerated() + usage.getEsignSent(), cfg.getMaxDocsPerMonth()))
+                .docsPercent(pct(sharedDocsPool(cfg) ? usage.getDocsGenerated() + usage.getEsignSent() : usage.getDocsGenerated(), cfg.getMaxDocsPerMonth()))
+                .esignPercent(sharedDocsPool(cfg) ? -1 : pct(usage.getEsignSent(), cfg.getMaxEsignPerMonth()))
+                .emailsPercent(pct(emailsThisMonth(orgId), emailLimit(cfg)))
                 .storagePercent(pct(activeStorageMb(orgId), cfg.getMaxStorageMb()))
                 .apiPercent(pct(usage.getApiCalls(), cfg.getMaxApiCallsPerMonth()))
                 .updatedAt(cfg.getUpdatedAt())
@@ -454,7 +572,7 @@ public class QuotaService {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /** Atomically upserts the current month's usage record and increments a field. */
-    private void incrementField(String orgId, String field) {
+    private OrgUsage incrementField(String orgId, String field) {
         LocalDate now = LocalDate.now();
         Query  q = Query.query(Criteria.where("organizationId").is(orgId)
                 .and("year").is(now.getYear())
@@ -465,10 +583,11 @@ public class QuotaService {
                 .setOnInsert("month", now.getMonthValue())
                 .setOnInsert("createdBy", currentActor())
                 .inc(field, 1);
-        mongoTemplate.findAndModify(q, u,
+        OrgUsage updated = mongoTemplate.findAndModify(q, u,
                 FindAndModifyOptions.options().upsert(true).returnNew(true),
                 OrgUsage.class);
         usageLedger.recordQuotaIncrement(orgId, field, 1);
+        return updated;
     }
 
     /** Returns a 0–100 percentage, or -1 when the limit is unlimited (-1). */

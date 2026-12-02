@@ -37,7 +37,11 @@ public class OrgQuotaConfig {
     @Builder.Default
     private int maxUsers = SubscriptionPlan.FREE.defaultMaxUsers;
 
-    /** Max documents (PDF generations + e-sign sends) per calendar month (-1 = unlimited). */
+    /**
+     * PDFs generated per calendar month (-1 = unlimited). When {@link #maxEsignPerMonth} is null
+     * (configs from before separate e-sign limits, and the legacy Pro plan) this is one shared
+     * pool for PDFs + e-sign sends.
+     */
     @Builder.Default
     private int maxDocsPerMonth = SubscriptionPlan.FREE.defaultMaxDocsPerMonth;
 
@@ -49,7 +53,6 @@ public class OrgQuotaConfig {
     @Builder.Default
     private int maxApiCallsPerMonth = SubscriptionPlan.FREE.defaultMaxApiCallsPerMonth;
 
-    /** Id of the user who created this config (audited automatically on insert). */
     /**
      * True once a Platform Admin set custom limits. Automatic plan changes (Stripe, trial) then
      * only RAISE limits to the new plan's defaults and never lower the custom values.
@@ -61,6 +64,24 @@ public class OrgQuotaConfig {
      * {@code QuotaService.smsLimit} then uses the Professional default.
      */
     private Integer maxSmsPerMonth;
+
+    /** E-sign documents per calendar month (-1 = unlimited); null = shares {@link #maxDocsPerMonth}. */
+    private Integer maxEsignPerMonth;
+
+    /** Emails per month included in the plan (-1 / null = unlimited). Tracked and alerted, never blocks. */
+    private Integer maxEmailsPerMonth;
+
+    /** Users included in the price (null = same as {@link #maxUsers}); extra users are billed. */
+    private Integer includedUsers;
+
+    /**
+     * Usage above the allowances (PDFs, e-sign, API calls, storage) continues and is billed from
+     * the price list, up to allowance × {@link #overageCapFactor}.
+     */
+    private boolean allowOverage;
+
+    /** Safety cap for overage as a multiple of the allowance (null = plan default; 0 = no cap). */
+    private Integer overageCapFactor;
 
     @CreatedBy
     private String createdBy;

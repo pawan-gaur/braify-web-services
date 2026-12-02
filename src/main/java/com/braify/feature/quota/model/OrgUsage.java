@@ -56,6 +56,9 @@ public class OrgUsage {
     @Builder.Default
     private long smsSent = 0;
 
+    /** Usage alerts already sent this month, e.g. "esign-80", "pdfs-100" (see UsageAlertService). */
+    private java.util.List<String> alertsSent;
+
     /**
      * Id of the actor whose action first created this month's usage record.
      * Set via {@code $setOnInsert} during the atomic upsert (this doc is never

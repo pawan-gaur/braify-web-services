@@ -26,7 +26,7 @@ import java.util.stream.Collectors;
 /**
  * Minimal Stripe REST client (form-encoded API + webhook signature check).
  *
- * <p>Deliberately not the Stripe SDK: only five calls are needed, responses are read as JSON
+ * <p>Deliberately not the Stripe SDK: only a handful of calls are needed, responses are read as JSON
  * (tolerant to Stripe API-version field moves, e.g. {@code current_period_end} moving from the
  * subscription to its items), and there's no extra dependency to keep in step with Stripe's
  * API versions.
@@ -63,15 +63,22 @@ public class StripeClient {
         return post("customers", p, "customer-" + orgId).path("id").asText();
     }
 
-    /** Hosted Checkout for a subscription; returns the URL to redirect the customer to. */
-    public String createCheckoutSession(String customerId, String priceId, String orgId,
-                                        String successUrl, String cancelUrl) {
+    /**
+     * Hosted Checkout for a subscription; returns the URL to redirect the customer to.
+     * {@code seatPriceId} (optional) adds the extra-user price with {@code seats} quantity.
+     */
+    public String createCheckoutSession(String customerId, String priceId, String seatPriceId, long seats,
+                                        String orgId, String successUrl, String cancelUrl) {
         Map<String, String> p = new LinkedHashMap<>();
         p.put("mode", "subscription");
         p.put("customer", customerId);
         p.put("client_reference_id", orgId);
         p.put("line_items[0][price]", priceId);
         p.put("line_items[0][quantity]", "1");
+        if (seatPriceId != null && seats > 0) {
+            p.put("line_items[1][price]", seatPriceId);
+            p.put("line_items[1][quantity]", String.valueOf(seats));
+        }
         p.put("success_url", successUrl);
         p.put("cancel_url", cancelUrl);
         p.put("allow_promotion_codes", "true");
@@ -90,6 +97,54 @@ public class StripeClient {
 
     public JsonNode getSubscription(String subscriptionId) {
         return get("subscriptions/" + URLEncoder.encode(subscriptionId, StandardCharsets.UTF_8));
+    }
+
+    /** Adds a price to a subscription (prorated). Returns the new subscription item. */
+    public JsonNode addSubscriptionItem(String subscriptionId, String priceId, long quantity, String idempotencyKey) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("subscription", subscriptionId);
+        p.put("price", priceId);
+        p.put("quantity", String.valueOf(quantity));
+        p.put("proration_behavior", "create_prorations");
+        return post("subscription_items", p, idempotencyKey);
+    }
+
+    /** Changes a subscription item's quantity (prorated). */
+    public JsonNode setSubscriptionItemQuantity(String itemId, long quantity, String idempotencyKey) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("quantity", String.valueOf(quantity));
+        p.put("proration_behavior", "create_prorations");
+        return post("subscription_items/" + URLEncoder.encode(itemId, StandardCharsets.UTF_8), p, idempotencyKey);
+    }
+
+    /** Removes a subscription item (prorated credit). */
+    public JsonNode deleteSubscriptionItem(String itemId) {
+        String path = "subscription_items/" + URLEncoder.encode(itemId, StandardCharsets.UTF_8) + "?proration_behavior=create_prorations";
+        return send(base(path).DELETE().build(), path);
+    }
+
+    /** A one-off pending charge on the customer (amount in the currency's minor units). */
+    public JsonNode createInvoiceItem(String customerId, long amountMinor, String currency, String description,
+                                      String orgId, String idempotencyKey) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("customer", customerId);
+        p.put("amount", String.valueOf(amountMinor));
+        p.put("currency", currency.toLowerCase());
+        p.put("description", description);
+        p.put("metadata[orgId]", orgId);
+        return post("invoiceitems", p, idempotencyKey);
+    }
+
+    /** Bills the customer's pending invoice items now (charged automatically to the card on file). */
+    public JsonNode createInvoiceForPendingItems(String customerId, String description, String orgId, String idempotencyKey) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("customer", customerId);
+        p.put("pending_invoice_items_behavior", "include");
+        p.put("collection_method", "charge_automatically");
+        p.put("auto_advance", "true");
+        p.put("description", description);
+        p.put("metadata[orgId]", orgId);
+        return post("invoices", p, idempotencyKey);
     }
 
     // ── Webhooks ──────────────────────────────────────────────────────────────

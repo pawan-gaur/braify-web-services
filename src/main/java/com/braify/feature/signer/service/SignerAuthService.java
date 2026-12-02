@@ -41,6 +41,7 @@ public class SignerAuthService {
     private final PasswordPolicyService   passwordPolicyService;
     private final PlatformSettingsService platformSettingsService;
     private final SignerInboxService      inboxService;
+    private final com.braify.feature.traffic.service.AccessEventService accessEvents;
 
     public boolean hasAccount(String email) {
         return accountRepository.findByEmail(email).isPresent();
@@ -135,6 +136,7 @@ public class SignerAuthService {
 
         acc.setLastLoginAt(LocalDateTime.now());
         accountRepository.save(acc);
+        accessEvents.signIn(acc.getId(), acc.getEmail(), null, PRINCIPAL_TYPE, viaEmailCode ? "SIGNER_EMAIL_CODE" : "SIGNER_PASSWORD", ip, deviceInfo);
 
         log.info("Signer session issued for '{}'", acc.getEmail());
         return new AuthService.LoginResult(buildResponse(acc, token), rawRefresh);

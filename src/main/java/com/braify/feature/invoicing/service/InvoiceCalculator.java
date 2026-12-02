@@ -132,6 +132,26 @@ public final class InvoiceCalculator {
                     .note(m.note())
                     .build());
         }
+
+        // Monthly minimum (prorated): top up fee + usage to the minimum.
+        BigDecimal minimum = card.getMinimumMonthly() != null ? card.getMinimumMonthly() : BigDecimal.ZERO;
+        if (minimum.signum() > 0) {
+            BigDecimal floor = minimum.multiply(months).setScale(scale, RoundingMode.HALF_UP);
+            BigDecimal charged = out.stream().map(Invoice.Line::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (charged.compareTo(floor) < 0) {
+                out.add(Invoice.Line.builder()
+                        .id(UUID.randomUUID().toString())
+                        .type(Invoice.Line.Type.FEE)
+                        .description("Monthly minimum top-up (minimum " + money(minimum, card.getCurrency()) + " a month"
+                                + (months.compareTo(BigDecimal.ONE) == 0 ? "" : ", prorated") + ")")
+                        .quantity(BigDecimal.ONE)
+                        .billable(BigDecimal.ONE)
+                        .unit("top-up")
+                        .unitPrice(floor.subtract(charged))
+                        .amount(floor.subtract(charged))
+                        .build());
+            }
+        }
         return out;
     }
 
