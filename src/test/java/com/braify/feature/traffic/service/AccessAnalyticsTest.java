@@ -143,4 +143,21 @@ class AccessAnalyticsTest {
         assertThat(com.braify.feature.traffic.controller.TrafficController.csv("Nairobi, Kenya")).isEqualTo("\"Nairobi, Kenya\"");
         assertThat(com.braify.feature.traffic.controller.TrafficController.csv(null)).isEqualTo("");
     }
+
+    /** Regression: the unique-count expression compares with null (List.of rejects null → 500 on /summary). */
+    @Test void uniqueCountExpressionAllowsNull() {
+        org.bson.Document d = TrafficReportService.size("$ips");
+        assertThat(d.toJson()).contains("$filter").contains("\"$ne\": [\"$$this\", null]");
+    }
+
+    /** Regression: the summary sends the filter to the raw driver — it must contain only BSON-encodable values. */
+    @Test void reportFilterIsEncodableByTheRawDriver() {
+        TrafficReportService svc = new TrafficReportService(mock(MongoTemplate.class));
+        var f = new TrafficReportService.Filter(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), AccessEvent.Type.SIGN_IN,
+                "org1", "ke", "Nairobi County", "41.90");
+        org.bson.Document q = org.springframework.data.mongodb.core.query.Query.query(svc.criteria(f)).getQueryObject();
+        String json = q.toJson(org.bson.json.JsonWriterSettings.builder().build(),
+                new org.bson.codecs.DocumentCodec(com.mongodb.MongoClientSettings.getDefaultCodecRegistry()));
+        assertThat(json).contains("\"type\": \"SIGN_IN\"").contains("\"countryCode\": \"KE\"").contains("regularExpression");
+    }
 }

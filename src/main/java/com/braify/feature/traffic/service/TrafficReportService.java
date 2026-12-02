@@ -41,7 +41,8 @@ public class TrafficReportService {
 
     Criteria criteria(Filter f) {
         Criteria c = Criteria.where("at").gte(f.from().atStartOfDay()).lt(f.to().plusDays(1).atStartOfDay());
-        if (f.type() != null) c = c.and("type").is(f.type());
+        // Plain values only: the summary passes this query to the raw driver, which has no codec for enums.
+        if (f.type() != null) c = c.and("type").is(f.type().name());
         if (notBlank(f.orgId())) c = c.and("orgId").is(f.orgId());
         if (notBlank(f.countryCode())) c = c.and("countryCode").is(f.countryCode().toUpperCase());
         if (notBlank(f.region())) c = c.and("region").is(f.region());
@@ -174,10 +175,10 @@ public class TrafficReportService {
         return mongo.getCollection("access_events").aggregate(pipeline).first();
     }
 
-    private static Document size(String arrayField) {
+    static Document size(String arrayField) {
         // nulls ($addToSet keeps a null when the field is missing) don't count as a unique value
         return new Document("$size", new Document("$filter", new Document("input", arrayField).append("cond",
-                new Document("$ne", List.of("$$this", null)))));
+                new Document("$ne", java.util.Arrays.asList("$$this", null)))));   // List.of rejects null
     }
 
     private Map<String, String> orgNames(List<String> ids) {
