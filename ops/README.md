@@ -26,6 +26,24 @@ nginx files are backed up to `/root/braify-nginx-backup-<timestamp>/`. If `nginx
 
 If braify.com is ever proxied through Cloudflare, copy `nginx/cloudflare-realip.conf` to `/etc/nginx/conf.d/` so the rate limits see real visitor IPs.
 
+## Pre-rendered marketing pages (one-time nginx change)
+The frontend build writes static HTML for the public pages to `prerendered/` in each release, so crawlers that don't run JavaScript get real content. nginx must be told to serve them. This is not applied by `server-setup.sh`:
+```bash
+sudo install -m 644 /opt/braify-web-services/ops/nginx/braify-prerender.conf /etc/nginx/snippets/braify-prerender.conf
+```
+Then add `include snippets/braify-prerender.conf;` inside the braify-web-app `server { listen 443 ... }` block of `/etc/nginx/sites-enabled/braify`, and reload:
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+The snippet needs `root` set at server level; read the comments at its top first. Check afterwards:
+```bash
+curl -s https://braify.com/features/esign | grep -c "How it works"
+```
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://braify.com/no-such-file.txt
+```
+The first should print 1 or more, the second 404. Also confirm `/swagger-ui/index.html` and a signed-in page still load.
+
 ## Frontend releases
 The frontend deploy uploads each build to `/var/www/braify-web-app-releases/<git-sha>/`. It then atomically switches the symlink `/var/www/braify-web-app` to the new build and keeps the 5 newest releases. On the first deploy, the old plain directory is moved to `pre-symlink-<timestamp>`.
 
