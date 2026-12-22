@@ -516,9 +516,25 @@ public class AuditLogService {
     // ── Read — single resource ────────────────────────────────────────────────
 
     /** All logs for a specific resource (PDF template, email template, user…), newest first. */
-    public List<AuditLog> getForResource(String resourceId) {
-        return auditLogRepository.findByTemplateIdOrderByTimestampDesc(resourceId);
+    public List<AuditLog> getForOwnAccount(AppUser caller) {
+        return auditLogRepository.findByTemplateIdOrderByTimestampDesc(caller.getId());
     }
+
+    /** All logs for a specific resource the caller is allowed to see, newest first. */
+    public List<AuditLog> getForResource(String resourceId, AppUser caller) {
+        // Same visibility rules as the main list — a resource id alone must never open another
+        // organisation's (or a higher role's) entries.
+        List<Criteria> parts = new ArrayList<>();
+        addRoleScope(caller, null, parts);
+        parts.add(Criteria.where("templateId").is(resourceId));
+        Query query = Query.query(toCriteria(parts))
+                .with(Sort.by(Sort.Direction.DESC, "timestamp"))
+                .limit(RESOURCE_LOG_LIMIT);
+        return mongoTemplate.find(query, AuditLog.class);
+    }
+
+    /** Most recent entries returned for one resource. */
+    private static final int RESOURCE_LOG_LIMIT = 500;
 
     // ── Integrity verification ─────────────────────────────────────────────────
 

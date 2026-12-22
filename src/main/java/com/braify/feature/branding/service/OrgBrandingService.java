@@ -222,6 +222,12 @@ public class OrgBrandingService {
             String meta = dataUrl.substring(5, comma);                 // after "data:"
             String mime = meta.contains(";") ? meta.substring(0, meta.indexOf(';')) : meta;
             if (mime.isBlank()) mime = "image/png";
+            mime = mime.trim().toLowerCase(java.util.Locale.ROOT);
+            // Same allow-list as uploads: a data URL must not smuggle in text/html or anything else.
+            if (!StoragePurpose.BRANDING_LOGO.contentTypes().contains(mime)) {
+                log.warn("Ignoring logo data URL with a non-image type '{}'", mime);
+                return null;
+            }
             String ext = mime.contains("/") ? mime.substring(mime.indexOf('/') + 1) : "png";
             if (ext.equalsIgnoreCase("svg+xml")) ext = "svg";
             byte[] bytes = java.util.Base64.getDecoder().decode(dataUrl.substring(comma + 1));

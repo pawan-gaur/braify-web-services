@@ -70,8 +70,10 @@ class SupportTicketAlertsTest {
         verify(notifications).notify(isNull(), eq("pa1"), eq("SUPPORT_TICKET"), contains("New error: #1042"), eq("/support-tickets/t1"));
         verify(notifications).notify(isNull(), eq("pa2"), eq("SUPPORT_TICKET"), anyString(), eq("/support-tickets/t1"));
         verify(dispatcher).sendHtmlEmail(isNull(), eq("pa1@x.com"), eq("[Braify] New error #1042: Sign-in & accounts › Login"), anyString(),
-                argThat(vars -> "&lt;script&gt;alert(1)&lt;/script&gt;".equals(vars.get("errorMessage"))
-                        && "Sign-in &amp; accounts › Login".equals(vars.get("feature"))
+                // Plain text here: EmailDispatcher HTML-escapes every placeholder value when it
+                // fills the body (see EmailPlaceholderEscapingTest).
+                argThat(vars -> "<script>alert(1)</script>".equals(vars.get("errorMessage"))
+                        && "Sign-in & accounts › Login".equals(vars.get("feature"))
                         && "https://app.example.com/support-tickets/t1".equals(vars.get("ticketLink"))));
         verify(dispatcher).sendHtmlEmail(isNull(), eq("pa2@x.com"), anyString(), anyString(), anyMap());
     }

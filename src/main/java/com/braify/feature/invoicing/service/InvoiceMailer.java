@@ -107,6 +107,10 @@ public class InvoiceMailer implements InternalTemplateProvider {
             subject = subject.replace("{{" + e.getKey() + "}}", HtmlUtils.htmlUnescape(String.valueOf(e.getValue())));
         }
         final String finalSubject = subject;
+        // Every value here was escaped above (payment instructions carry <br/>), so mark them as
+        // ready-made HTML — the dispatcher would otherwise escape them a second time.
+        Map<String, Object> htmlVars = new java.util.HashMap<>();
+        vars.forEach((k, v) -> htmlVars.put(k, v instanceof com.braify.config.infra.email.SafeHtml ? v : com.braify.config.infra.email.SafeHtml.of(String.valueOf(v))));
         List<String> failures = new ArrayList<>();
         if (recipients == null || recipients.isEmpty()) return "No billing email address";
         for (String to : recipients) {
@@ -121,7 +125,7 @@ public class InvoiceMailer implements InternalTemplateProvider {
                         .createdBy(sentBy)
                         .build();
                 emailLog.getObject().recorded(spec, () -> dispatcher.getObject().sendHtmlEmailWithAttachment(
-                        null, to, finalSubject, html, vars, pdf, fileName, sellerName));
+                        null, to, finalSubject, html, htmlVars, pdf, fileName, sellerName));
             } catch (Exception e) {
                 log.warn("Billing email ({}) to {} failed: {}", code, to, e.getMessage());
                 failures.add(to + ": " + e.getMessage());

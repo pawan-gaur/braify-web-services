@@ -114,6 +114,33 @@ public class PdfGenerationService {
         return out.toString();
     }
 
+    /**
+     * Every resource URL in a template (images, stylesheets, fonts, SVG) passes through here before
+     * it is opened. Only {@code http}, {@code https} and {@code data} are let through, and the
+     * scheme is lower-cased so {@code HTTP://…} can't slip past the guarded HTTP fetcher (the
+     * library looks schemes up case-sensitively and opens unknown ones with a plain
+     * {@code URL.openStream()} — no private-address check, no timeout, and {@code FILE://} works).
+     * Returning {@code null} vetoes the request.
+     */
+    static final com.openhtmltopdf.extend.FSUriResolver SAFE_URI_RESOLVER = new com.openhtmltopdf.extend.FSUriResolver() {
+        private final com.openhtmltopdf.extend.FSUriResolver base =
+                new com.openhtmltopdf.swing.NaiveUserAgent.DefaultUriResolver();
+
+        @Override public String resolveURI(String baseUri, String uri) {
+            if (uri == null) return null;
+            String resolved = base.resolveURI(baseUri, uri.trim());
+            if (resolved == null) return null;
+            int colon = resolved.indexOf(':');
+            if (colon <= 0) return null;
+            String scheme = resolved.substring(0, colon).toLowerCase(java.util.Locale.ROOT);
+            if (!scheme.equals("http") && !scheme.equals("https") && !scheme.equals("data")) {
+                log.warn("PDF resource with blocked protocol skipped: {}", scheme);
+                return null;
+            }
+            return scheme + resolved.substring(colon);
+        }
+    };
+
     /** Refuses every non-http(s) protocol (file:, jar:, ftp: …) — local files must never be read. */
     private static final FSStreamFactory BLOCKED_STREAM_FACTORY = (String uri) -> new FSStream() {
         @Override public InputStream getStream() {
@@ -246,6 +273,9 @@ public class PdfGenerationService {
             // Bound remote image/CSS fetches so a slow host can't hang the render.
             builder.useHttpStreamImplementation(guardedStreamFactory());
             builder.useProtocolsStreamImplementation(BLOCKED_STREAM_FACTORY, "file", "jar", "ftp");
+            // The two lines above are matched by exact, case-sensitive scheme; anything they
+            // don't list is opened directly by the library. This resolver is the actual gate.
+            builder.useUriResolver(SAFE_URI_RESOLVER);
             builder.useSVGDrawer(new BatikSVGDrawer());
 
             if (isFullHtmlDocument(rawTemplate)) {

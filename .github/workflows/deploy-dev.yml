@@ -39,11 +39,13 @@ jobs:
 
       # ── 4. Upload JAR to DEV EC2 ───────────────────────────────────────
       - name: Upload JAR to dev EC2
-        uses: appleboy/scp-action@v0.1.7
+        uses: appleboy/scp-action@917f8b81dfc1ccd331fef9e2d61bdc6c8be94634 # v0.1.7
         with:
           host:     ${{ secrets.DEV_EC2_HOST }}
           username: ${{ secrets.DEV_EC2_USERNAME }}
           key:      ${{ secrets.DEV_EC2_SSH_KEY }}
+          # SHA256 host-key fingerprint of the server; the step fails if the host doesn't match.
+          fingerprint: ${{ secrets.DEV_EC2_HOST_FINGERPRINT }}
           source:   "target/app.jar"
           target:   "/opt/braify-web-services/"
           strip_components: 1
@@ -52,22 +54,26 @@ jobs:
       #   sudo bash /opt/braify-web-services/ops/server-setup.sh
       # Nothing here is applied automatically.
       - name: Upload server scripts
-        uses: appleboy/scp-action@v0.1.7
+        uses: appleboy/scp-action@917f8b81dfc1ccd331fef9e2d61bdc6c8be94634 # v0.1.7
         with:
           host:     ${{ secrets.DEV_EC2_HOST }}
           username: ${{ secrets.DEV_EC2_USERNAME }}
           key:      ${{ secrets.DEV_EC2_SSH_KEY }}
+          # SHA256 host-key fingerprint of the server; the step fails if the host doesn't match.
+          fingerprint: ${{ secrets.DEV_EC2_HOST_FINGERPRINT }}
           source:   "ops"
           target:   "/opt/braify-web-services/"
           overwrite: true
 
       # ── 5. Restart service ─────────────────────────────────────────────
       - name: Restart braify-web-services (dev)
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262 # v1.0.3
         with:
           host:     ${{ secrets.DEV_EC2_HOST }}
           username: ${{ secrets.DEV_EC2_USERNAME }}
           key:      ${{ secrets.DEV_EC2_SSH_KEY }}
+          # SHA256 host-key fingerprint of the server; the step fails if the host doesn't match.
+          fingerprint: ${{ secrets.DEV_EC2_HOST_FINGERPRINT }}
           script: |
             sudo systemctl restart braify-web-services
             sleep 8

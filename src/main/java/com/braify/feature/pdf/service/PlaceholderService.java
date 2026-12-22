@@ -13,22 +13,29 @@ import java.util.regex.Pattern;
 @Service
 public class PlaceholderService {
 
-    private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("\\{\\{([^}]+)}}");
+    /** {@code {{{path}}}} (group 1, inserted as-is) or {@code {{path}}} (group 2, HTML-escaped). */
+    private static final Pattern PLACEHOLDER_PATTERN =
+            Pattern.compile("\\{\\{\\{([^{}]+)}}}|\\{\\{([^}]+)}}");
 
     /**
      * Replace all {{path}} placeholders in html with values from data map.
      * Supports: {{name}}, {{user.name}}, {{items[0].price}}
+     *
+     * <p>Values are text and are HTML-escaped, so data from an API caller, a spreadsheet row or
+     * a signer can't add markup (links, images, styles, remote resources) to the document.
+     * A template author who wants a value inserted as HTML writes {@code {{{name}}}}.
      */
     public String replacePlaceholders(String html, Map<String, Object> data) {
         if (html == null || data == null) return html;
         log.debug("replacePlaceholders: dataKeys={}", data.keySet());
-
         StringBuffer result = new StringBuffer();
         Matcher matcher = PLACEHOLDER_PATTERN.matcher(html);
-
         while (matcher.find()) {
-            String path = matcher.group(1).trim();
+            boolean raw = matcher.group(1) != null;
+            String path = (raw ? matcher.group(1) : matcher.group(2)).trim();
             String value = resolvePath(data, path);
+            if (!raw && !value.equals("{{" + path + "}}"))   // an unresolved token stays visible as typed
+                value = com.braify.config.infra.email.SafeHtml.esc(value);
             // Escape $ and \ so they're not treated as regex group references
             matcher.appendReplacement(result, Matcher.quoteReplacement(value));
         }
@@ -41,10 +48,9 @@ public class PlaceholderService {
         List<String> found = new ArrayList<>();
         if (html == null) return found;
         log.debug("extractPlaceholders: scanning HTML for {{...}} tokens");
-
         Matcher matcher = PLACEHOLDER_PATTERN.matcher(html);
         while (matcher.find()) {
-            String path = matcher.group(1).trim();
+            String path = (matcher.group(1) != null ? matcher.group(1) : matcher.group(2)).trim();
             if (!found.contains(path)) {
                 found.add(path);
             }

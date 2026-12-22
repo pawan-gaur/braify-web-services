@@ -8,6 +8,14 @@ All timestamps are UTC `LocalDateTime`.
 
 ---
 
+## Postman collection & API flows
+
+- [postman/Braify-API.postman_collection.json](./postman/Braify-API.postman_collection.json) — every endpoint (324 requests), grouped by feature; import with [Braify-Local.postman_environment.json](./postman/Braify-Local.postman_environment.json)
+- [postman/API-FLOWS.md](./postman/API-FLOWS.md) — step-by-step flows: register → login → org setup → each feature
+- [postman/API-ENDPOINTS.md](./postman/API-ENDPOINTS.md) — full endpoint catalogue with access level
+
+---
+
 ## Feature Modules
 
 | # | Module | Base Path | Description |

@@ -315,6 +315,7 @@ public class UserService {
     public void unlock(String id, AppUser caller) {
         AppUser user = manageable(id, caller);
         user.setFailedLoginAttempts(0);
+        user.setMfaFailedAttempts(0);
         user.setLockedUntil(null);
         userRepository.save(user);
         auditLogService.log(user.getId(), user.getEmail(), AuditLog.Action.UPDATED, AuditLog.ResourceType.USER,

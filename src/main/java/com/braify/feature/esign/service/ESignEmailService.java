@@ -248,7 +248,8 @@ public class ESignEmailService implements InternalTemplateProvider {
 
     /** Escapes special characters that {@link String#replaceAll} treats as replacement meta-chars. */
     private static String escapeReplacement(String value) {
-        return value == null ? "" : value.replace("\\", "\\\\").replace("$", "\\$");
+        // HTML-escaped first: signer names, document titles and org names are text, never markup.
+        return value == null ? "" : java.util.regex.Matcher.quoteReplacement(com.braify.config.infra.email.SafeHtml.esc(value));
     }
 
     /**
@@ -400,7 +401,7 @@ public class ESignEmailService implements InternalTemplateProvider {
             vars.put("signerEmail",       to != null ? to : "");
             vars.put("documentName",      doc.getTitle() != null ? doc.getTitle() : "");
             vars.put("signedOn",          fmt(doc.getCompletedAt(), SIGNED_FMT));
-            vars.put("documentHashBlock", hashBlock(doc.getSignedPdfHash()));
+            vars.put("documentHashBlock", com.braify.config.infra.email.SafeHtml.of(hashBlock(doc.getSignedPdfHash())));
             vars.put("verifyLink",        verifyLink);
             // legacy aliases
             vars.put("clientName",        greeting);
@@ -509,18 +510,18 @@ public class ESignEmailService implements InternalTemplateProvider {
         // http(s) logo; otherwise render the reliable coloured initial badge.
         boolean hostedLogo = notBlank(logo) && (logo.startsWith("http://") || logo.startsWith("https://"));
         String brandMark = hostedLogo
-                ? "<img src=\"" + logo + "\" alt=\"\" width=\"34\" height=\"34\" style=\"width:34px;height:34px;border-radius:8px;object-fit:contain;display:block;\">"
-                : "<div style=\"width:34px;height:34px;line-height:34px;border-radius:8px;background:" + accent + ";color:#fff;text-align:center;font-weight:700;font-size:16px;\">" + initial + "</div>";
+                ? "<img src=\"" + com.braify.config.infra.email.SafeHtml.esc(logo) + "\" alt=\"\" width=\"34\" height=\"34\" style=\"width:34px;height:34px;border-radius:8px;object-fit:contain;display:block;\">"
+                : "<div style=\"width:34px;height:34px;line-height:34px;border-radius:8px;background:" + accent + ";color:#fff;text-align:center;font-weight:700;font-size:16px;\">" + com.braify.config.infra.email.SafeHtml.esc(initial) + "</div>";
 
         Map<String, Object> m = new java.util.HashMap<>();
         m.put("organizationName", orgName != null ? orgName : "");
         m.put("orgName",          orgName != null ? orgName : "");   // legacy alias
-        m.put("brandMark",        brandMark);
+        m.put("brandMark",        com.braify.config.infra.email.SafeHtml.of(brandMark));
         m.put("accent",           accent);
         m.put("accentSoft",       hexToRgba(accent, 0.10));
         m.put("accentBorder",     hexToRgba(accent, 0.55));
-        m.put("footerContact",    buildFooterContact(b, accent));
-        m.put("growthCta",        growthCta(orgId));
+        m.put("footerContact",    com.braify.config.infra.email.SafeHtml.of(buildFooterContact(b, accent)));
+        m.put("growthCta",        com.braify.config.infra.email.SafeHtml.of(growthCta(orgId)));
         return m;
     }
 
@@ -532,11 +533,11 @@ public class ESignEmailService implements InternalTemplateProvider {
         if (!hasS && !hasA) return "";
         // Inline spans (no flexbox) so it aligns in Gmail/Outlook.
         StringBuilder sb = new StringBuilder("<div style=\"font-size:11.5px;line-height:1.7;color:#94A3B8;\">");
-        if (hasS) sb.append("<span>Need help? <a href=\"mailto:").append(support)
+        if (hasS) sb.append("<span>Need help? <a href=\"mailto:").append(com.braify.config.infra.email.SafeHtml.esc(support))
                     .append("\" style=\"color:").append(accent).append(";font-weight:600;text-decoration:none;\">")
-                    .append(support).append("</a></span>");
+                    .append(com.braify.config.infra.email.SafeHtml.esc(support)).append("</a></span>");
         if (hasS && hasA) sb.append("<span style=\"color:#CBD5E1;\"> · </span>");
-        if (hasA) sb.append("<span>").append(address).append("</span>");
+        if (hasA) sb.append("<span>").append(com.braify.config.infra.email.SafeHtml.esc(address)).append("</span>");
         return sb.append("</div>").toString();
     }
 
@@ -546,7 +547,7 @@ public class ESignEmailService implements InternalTemplateProvider {
         return "<div style=\"border-top:1px solid #E2E8F0;padding:12px 20px;background:#F1F5F9;\">"
              + "<div style=\"font-size:10.5px;font-weight:700;letter-spacing:0.1em;color:#94A3B8;margin-bottom:4px;\">DOCUMENT FINGERPRINT (SHA-256)</div>"
              + "<div style=\"font-family:'SF Mono',ui-monospace,Consolas,Menlo,monospace;font-size:11.5px;color:#475569;word-break:break-all;line-height:1.5;\">"
-             + hash + "</div></div>";
+             + com.braify.config.infra.email.SafeHtml.esc(hash) + "</div></div>";
     }
 
     /**
@@ -577,7 +578,7 @@ public class ESignEmailService implements InternalTemplateProvider {
      * when present, otherwise falls back to the built-in HTML so mail never breaks.
      */
     private ResolvedEmail resolveInternal(String code, String fallbackSubject, Supplier<String> fallbackHtml) {
-        return emailTemplateRepo.findByCodeAndDeletedFalse(code)
+        return emailTemplateRepo.findSystemTemplate(code)
                 .filter(t -> notBlank(t.getHtmlContent()))
                 .map(t -> new ResolvedEmail(
                         notBlank(t.getSubject()) ? t.getSubject() : fallbackSubject,

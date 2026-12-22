@@ -129,6 +129,7 @@ public class GcpStorageUploader implements CloudUploader {
         String key = CloudClientKeys.of("gcp", null, serviceAccountJson);
         Storage cached = storages.get(key);
         if (cached != null) return cached;
+        CloudCredentialHosts.assertGoogleServiceAccount(serviceAccountJson);   // tokens only from Google
         GoogleCredentials credentials = GoogleCredentials
                 .fromStream(new ByteArrayInputStream(serviceAccountJson.getBytes()))
                 .createScoped("https://www.googleapis.com/auth/cloud-platform");

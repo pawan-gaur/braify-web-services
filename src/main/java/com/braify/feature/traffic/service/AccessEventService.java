@@ -41,6 +41,9 @@ public class AccessEventService {
     private static final Pattern VISITOR_ID = Pattern.compile("[A-Za-z0-9-]{8,64}");
     /** Website beacons per IP per minute (abuse guard for the public endpoint). */
     static final int MAX_VISITS_PER_IP_PER_MINUTE = 60;
+    /** Ceiling on website page views recorded per minute, whatever address they claim to come from. */
+    static final int MAX_VISITS_PER_MINUTE = 3000;
+    static final int MAX_TRACKED_IPS = 20_000;
 
     private final MongoTemplate mongo;
     private final GeoIpService  geo;
@@ -57,6 +60,7 @@ public class AccessEventService {
 
     private final Map<String, AtomicInteger> visitsPerIp = new ConcurrentHashMap<>();
     private volatile long visitWindow = 0;
+    private final AtomicInteger visitsThisMinute = new AtomicInteger();
 
     public record Visit(String path, String referrer, String visitorId, String utmSource, String utmMedium, String utmCampaign) {}
 
@@ -197,7 +201,11 @@ public class AccessEventService {
     /** Simple fixed one-minute window per IP. */
     boolean allowVisit(String ip) {
         long minute = System.currentTimeMillis() / 60_000;
-        if (minute != visitWindow) { visitsPerIp.clear(); visitWindow = minute; }
+        if (minute != visitWindow) { visitsPerIp.clear(); visitsThisMinute.set(0); visitWindow = minute; }
+        // Two ceilings that don't depend on the caller's address: total page views recorded per
+        // minute, and how many distinct addresses are tracked (bounds this map's memory).
+        if (visitsThisMinute.incrementAndGet() > MAX_VISITS_PER_MINUTE) return false;
+        if (visitsPerIp.size() >= MAX_TRACKED_IPS && !visitsPerIp.containsKey(ip == null ? "?" : ip)) return false;
         return visitsPerIp.computeIfAbsent(ip == null ? "?" : ip, k -> new AtomicInteger()).incrementAndGet() <= MAX_VISITS_PER_IP_PER_MINUTE;
     }
 

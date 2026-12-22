@@ -18,14 +18,25 @@ public final class ClientIp {
 
     public static String of(HttpServletRequest request) {
         String real = request.getHeader("X-Real-IP");
-        if (real != null && !real.isBlank()) return real.trim();
+        if (isIpLiteral(real)) return real.trim();
         String xff = request.getHeader("X-Forwarded-For");
         if (xff != null && !xff.isBlank()) {
             String[] parts = xff.split(",");
             String last = parts[parts.length - 1].trim();
-            if (!last.isEmpty()) return last;
+            if (isIpLiteral(last)) return last;
         }
         return request.getRemoteAddr();
+    }
+
+    /**
+     * Only something shaped like an IPv4 / IPv6 address is accepted from a header. The value ends
+     * up in audit logs, signing evidence, reports and rate-limit keys, so free text (or a very
+     * long string) from a request that reached the app without the proxy must never be taken.
+     */
+    static boolean isIpLiteral(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        return t.length() >= 2 && t.length() <= 45 && t.matches("[0-9a-fA-F:.]+") && (t.indexOf('.') > 0 || t.indexOf(':') >= 0);
     }
 
     /**

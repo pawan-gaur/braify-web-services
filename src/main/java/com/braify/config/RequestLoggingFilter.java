@@ -87,12 +87,25 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
 
             if (status >= 500) {
                 log.warn("[REQUEST] {} {} → {} in {}ms [{}]",
-                        method, request.getRequestURI(), status, elapsed, caller);
+                        method, redact(request.getRequestURI()), status, elapsed, caller);
             } else {
                 log.info("[REQUEST] {} {} → {} in {}ms [{}]",
-                        method, request.getRequestURI(), status, elapsed, caller);
+                        method, redact(request.getRequestURI()), status, elapsed, caller);
             }
         }
+    }
+
+    /** Paths whose next segment IS a credential (signing / view link token, tracking token, short code). */
+    private static final java.util.regex.Pattern SECRET_SEGMENT = java.util.regex.Pattern.compile(
+            "(/api/esign/(?:sign|view)/|/api/track/[^/]+/|/api/s/)[^/]+");
+
+    /**
+     * The path as it may be written to a log: the token in a signing, view, tracking or short
+     * link is replaced, so reading the logs never gives anyone a working link.
+     */
+    static String redact(String uri) {
+        if (uri == null) return null;
+        return SECRET_SEGMENT.matcher(uri).replaceAll("$1***");
     }
 
     /** Reads the caller identity set by the auth filters, falling back to "anonymous". */
