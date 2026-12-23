@@ -159,6 +159,13 @@ stripe:
   secret-key: ${STRIPE_SECRET_KEY:}
   webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
 
+# Online payment of invoices ("Pay now" for Org Admins). Hidden until the key id and secret are set.
+# Webhook endpoint: POST /api/invoice-payments/razorpay/webhook (events: payment.captured, order.paid).
+razorpay:
+  key-id: ${RAZORPAY_KEY_ID:}
+  key-secret: ${RAZORPAY_KEY_SECRET:}
+  webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+
 resend:
   # Full-access Resend key used to add / verify organisation sending domains. Falls back to the
   # platform Resend key (a sending-only key can't manage domains).

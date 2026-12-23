@@ -36,6 +36,7 @@ public class InvoiceController {
     private final InvoiceExcelExporter excel;
     private final InvoiceMailer mailer;
     private final com.braify.feature.invoicing.service.InvoiceAccountsService accounts;
+    private final com.braify.feature.invoicing.service.InvoicePaymentService onlinePayments;
 
     @GetMapping
     @Operation(summary = "List invoices")
@@ -141,6 +142,7 @@ public class InvoiceController {
     @DeleteMapping("/{id}/payments/{paymentId}")
     @Operation(summary = "Remove a payment recorded by mistake")
     public Invoice deletePayment(@PathVariable String id, @PathVariable String paymentId, Authentication auth) {
+        onlinePayments.assertRemovable(invoices.get(id), paymentId);
         return accounts.deletePayment(id, paymentId, me(auth));
     }
 

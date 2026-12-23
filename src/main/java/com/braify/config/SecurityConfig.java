@@ -62,6 +62,7 @@ public class SecurityConfig {
                 .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/public/sms/inbound").permitAll() // SMS STOP/START (shared key)
                 .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/public/analytics/visit").permitAll() // website page-view beacon (traffic report)
                 .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/billing/webhook").permitAll() // Stripe (signature-verified)
+                .requestMatchers(org.springframework.http.HttpMethod.POST, "/api/invoice-payments/razorpay/webhook").permitAll() // Razorpay (signature-verified)
                 // OpenAPI / Swagger UI — allow unauthenticated access so the frontend doc page can load the spec
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 // Signer inbox: signer-portal sessions and Braify users (scoped to their own email).
