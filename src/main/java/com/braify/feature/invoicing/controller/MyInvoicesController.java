@@ -4,6 +4,7 @@ import com.braify.feature.invoicing.model.CreditNote;
 import com.braify.feature.invoicing.model.Invoice;
 import com.braify.feature.invoicing.service.InvoiceAccountsService;
 import com.braify.feature.invoicing.service.InvoiceExcelExporter;
+import com.braify.feature.invoicing.service.InvoicePaymentService;
 import com.braify.feature.invoicing.service.InvoicePdfRenderer;
 import com.braify.feature.invoicing.service.InvoiceService;
 import com.braify.security.UserDetailsImpl;
@@ -42,6 +43,7 @@ public class MyInvoicesController {
     private final InvoiceAccountsService accounts;
     private final InvoicePdfRenderer pdf;
     private final InvoiceExcelExporter excel;
+    private final InvoicePaymentService payments;
 
     static final List<Invoice.Status> VISIBLE = List.of(Invoice.Status.ISSUED, Invoice.Status.PARTIALLY_PAID,
             Invoice.Status.PAID, Invoice.Status.OVERDUE, Invoice.Status.VOID);
@@ -51,7 +53,7 @@ public class MyInvoicesController {
     public List<Map<String, Object>> list(Authentication auth) {
         Query q = Query.query(Criteria.where("orgId").is(orgOf(auth)).and("status").in(VISIBLE))
                 .with(Sort.by(Sort.Direction.DESC, "issueDate")).limit(500);
-        return mongo.find(q, Invoice.class).stream().map(MyInvoicesController::view).toList();
+        return mongo.find(q, Invoice.class).stream().map(this::withPayable).toList();
     }
 
     @GetMapping("/credit-notes")
@@ -68,6 +70,19 @@ public class MyInvoicesController {
             o.put("reason", cn.getReason());
             return o;
         }).toList();
+    }
+
+    @PostMapping("/{id}/pay")
+    @Operation(summary = "Start an online payment of the full balance", description = "Returns what the browser needs to open the checkout.")
+    public InvoicePaymentService.Checkout pay(@PathVariable String id, Authentication auth) {
+        return payments.start(own(id, auth), ((UserDetailsImpl) auth.getPrincipal()).getAppUser());
+    }
+
+    @PostMapping("/{id}/pay/refresh")
+    @Operation(summary = "Check with the payment provider whether this invoice was paid, and return it")
+    public Map<String, Object> refreshPayment(@PathVariable String id, Authentication auth) {
+        payments.refresh(own(id, auth).getId());
+        return withPayable(invoices.get(id));
     }
 
     @GetMapping("/{id}/pdf")
@@ -98,6 +113,12 @@ public class MyInvoicesController {
         Invoice inv = invoices.get(id);
         if (!inv.getOrgId().equals(orgOf(auth)) || !VISIBLE.contains(inv.getStatus())) throw new RuntimeException("Invoice not found");
         return inv;
+    }
+
+    private Map<String, Object> withPayable(Invoice i) {
+        Map<String, Object> o = view(i);
+        o.put("payableOnline", payments.payable(i));
+        return o;
     }
 
     static Map<String, Object> view(Invoice i) {

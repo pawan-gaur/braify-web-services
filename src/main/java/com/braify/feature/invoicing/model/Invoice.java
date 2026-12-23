@@ -133,6 +133,8 @@ public class Invoice {
         private BigDecimal amount;
         private Method method;
         private String reference;
+        /** Set when the payment came from the online gateway (never typed in by hand). */
+        private String gatewayPaymentId;
         private String note;
         private LocalDateTime recordedAt;
         private String recordedBy;

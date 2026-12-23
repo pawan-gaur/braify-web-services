@@ -108,6 +108,40 @@ public class InvoiceAccountsService {
         return saved;
     }
 
+    /** The gateway took the money, but it can't be put on this invoice. */
+    public static class CannotApplyPayment extends RuntimeException {
+        CannotApplyPayment(String why) { super(why); }
+    }
+
+    /**
+     * Records a payment confirmed by the online gateway. Safe to call repeatedly for the same payment,
+     * and retried when the invoice changes at the same moment.
+     */
+    public Invoice recordGatewayPayment(String id, BigDecimal amount, String gatewayPaymentId, Invoice.Payment.Method method, String gateway) {
+        for (int attempt = 1; ; attempt++) {
+            Invoice inv = invoices.get(id);
+            if (inv.getPayments().stream().anyMatch(p -> gatewayPaymentId.equals(p.getGatewayPaymentId()))) return inv;
+            if (!inv.getStatus().open()) throw new CannotApplyPayment("the invoice is " + inv.getStatus().name().toLowerCase());
+            if (amount.compareTo(inv.getBalance()) > 0) throw new CannotApplyPayment("it is more than the invoice's balance");
+            List<Invoice.Payment> payments = new ArrayList<>(inv.getPayments());
+            payments.add(Invoice.Payment.builder()
+                    .id(UUID.randomUUID().toString()).date(LocalDate.now().toString()).amount(amount).method(method)
+                    .reference(gatewayPaymentId).gatewayPaymentId(gatewayPaymentId)
+                    .recordedAt(LocalDateTime.now()).recordedBy(gateway)
+                    .build());
+            Invoice saved;
+            try {
+                saved = savePayments(inv, payments, null);
+            } catch (IllegalStateException e) {   // changed meanwhile: re-read and re-check
+                if (attempt >= 5) throw e;
+                continue;
+            }
+            log(saved, "Paid online (" + gateway + ")", Map.of("amount", amount.toPlainString() + " " + inv.getCurrency(),
+                    "reference", gatewayPaymentId, "balance", saved.getBalance().toPlainString()), null);
+            return saved;
+        }
+    }
+
     /** Removes a payment recorded by mistake (not on a void invoice). */
     public Invoice deletePayment(String id, String paymentId, AppUser by) {
         Invoice inv = invoices.get(id);
