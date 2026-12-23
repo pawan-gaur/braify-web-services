@@ -69,6 +69,14 @@ public class AppUser {
     @Builder.Default
     private int failedLoginAttempts = 0;
 
+    /**
+     * Wrong two-factor codes at sign-in since the last correct one. Kept apart from
+     * {@link #failedLoginAttempts}, which a correct password resets — otherwise someone who
+     * knows the password could guess codes forever by signing in again between guesses.
+     */
+    @Builder.Default
+    private int mfaFailedAttempts = 0;
+
     /** When set and in the future, login is blocked until this time (account lockout). */
     private LocalDateTime lockedUntil;
 

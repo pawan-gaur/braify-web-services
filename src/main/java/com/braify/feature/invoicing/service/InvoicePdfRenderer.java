@@ -63,6 +63,8 @@ public class InvoicePdfRenderer {
             org.jsoup.nodes.Document doc = Jsoup.parse(html);
             PdfRendererBuilder b = new PdfRendererBuilder();
             b.useFastMode();
+            // Invoices are self-contained: never fetch anything (remote or local) while rendering.
+            b.useUriResolver((baseUri, uri) -> uri != null && uri.regionMatches(true, 0, "data:", 0, 5) ? uri : null);
             b.withW3cDocument(new org.jsoup.helper.W3CDom().fromJsoup(doc), null);
             b.toStream(out);
             b.run();

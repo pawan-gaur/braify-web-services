@@ -219,7 +219,7 @@ public class OnboardingRequestService implements InternalTemplateProvider {
 
     private void sendRejectionEmail(OnboardingRequest req) {
         Map<String, Object> vars = onboardingVars(req);
-        vars.put("reviewNoteBlock", rejectionNoteBlock(req.getReviewNote()));
+        vars.put("reviewNoteBlock", com.braify.config.infra.email.SafeHtml.of(rejectionNoteBlock(req.getReviewNote())));
         var tpl = internalEmailTemplateService.find(InternalTemplateCodes.ONBOARDING_REJECTION);
         String subject = tpl.map(EmailTemplate::getSubject).filter(this::notBlank)
                 .orElse("Update on your {{platformName}} application");
@@ -230,7 +230,7 @@ public class OnboardingRequestService implements InternalTemplateProvider {
 
     private void sendInfoRequiredEmail(OnboardingRequest req) {
         Map<String, Object> vars = onboardingVars(req);
-        vars.put("reviewNoteBlock", infoNoteBlock(req.getReviewNote()));
+        vars.put("reviewNoteBlock", com.braify.config.infra.email.SafeHtml.of(infoNoteBlock(req.getReviewNote())));
         var tpl = internalEmailTemplateService.find(InternalTemplateCodes.ONBOARDING_INFO_REQUIRED);
         String subject = tpl.map(EmailTemplate::getSubject).filter(this::notBlank)
                 .orElse("Additional information needed — {{platformName}}");
@@ -272,7 +272,7 @@ public class OnboardingRequestService implements InternalTemplateProvider {
     private String rejectionNoteBlock(String note) {
         return (note != null && !note.isBlank())
                 ? "<div style='background:#fef2f2;border-left:3px solid #ef4444;padding:12px 16px;border-radius:8px;margin:16px 0;'>"
-                  + "<p style='margin:0;font-size:13px;color:#991b1b;'><strong>Reason:</strong> " + note + "</p></div>"
+                  + "<p style='margin:0;font-size:13px;color:#991b1b;'><strong>Reason:</strong> " + com.braify.config.infra.email.SafeHtml.esc(note) + "</p></div>"
                 : "";
     }
 
@@ -280,7 +280,7 @@ public class OnboardingRequestService implements InternalTemplateProvider {
     private String infoNoteBlock(String note) {
         return (note != null && !note.isBlank())
                 ? "<div style='background:#fffbeb;border-left:3px solid #f59e0b;padding:12px 16px;border-radius:8px;margin:16px 0;'>"
-                  + "<p style='margin:0;font-size:13px;color:#92400e;'><strong>Information needed:</strong> " + note + "</p></div>"
+                  + "<p style='margin:0;font-size:13px;color:#92400e;'><strong>Information needed:</strong> " + com.braify.config.infra.email.SafeHtml.esc(note) + "</p></div>"
                 : "";
     }
 

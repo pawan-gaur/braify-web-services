@@ -74,9 +74,9 @@ public class AuditLogController {
      * GET /api/audit-logs/resource/{resourceId}
      */
     @GetMapping("/resource/{resourceId}")
-    public List<AuditLog> getForResource(@PathVariable String resourceId) {
+    public List<AuditLog> getForResource(@PathVariable String resourceId, Authentication auth) {
         log.debug("GET /api/audit-logs/resource/{}", resourceId);
-        return auditLogService.getForResource(resourceId);
+        return auditLogService.getForResource(resourceId, currentUser(auth));
     }
 
     // ── Stats ─────────────────────────────────────────────────────────────────

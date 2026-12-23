@@ -39,13 +39,14 @@ public class ESignClientService {
     private final ESignAuditService            auditService;
     private final ESignStorageService          esignStorage;
     private final ESignDocUpdates              docUpdates;
+    private final com.braify.security.OrgFeatureAccessService orgAccess;
     private final com.braify.feature.notification.service.NotificationService notificationService;
 
     // ── Open document (validate token, return doc + fields) ─────────────────
 
     public DocumentResponse openDocument(String rawJwt, String ip, String ua) {
         ESignSigningToken token = validateToken(rawJwt);
-        ESignDocument doc = fetchDoc(token.getDocumentId());
+        ESignDocument doc = fetchLiveDoc(token.getDocumentId());
         requireOpenForSigning(doc);
         ESignDocument.Signatory signatory = resolveSignatory(doc, token);
 
@@ -93,7 +94,7 @@ public class ESignClientService {
      */
     public DocumentResponse recordConsent(String rawJwt, String ip, String ua) {
         ESignSigningToken token = validateToken(rawJwt);
-        ESignDocument doc = fetchDoc(token.getDocumentId());
+        ESignDocument doc = fetchLiveDoc(token.getDocumentId());
         requireOpenForSigning(doc);
         ESignDocument.Signatory signatory = resolveSignatory(doc, token);
 
@@ -124,7 +125,7 @@ public class ESignClientService {
      */
     public byte[] getSourcePdfBytes(String rawJwt) {
         ESignSigningToken token = validateToken(rawJwt);
-        ESignDocument doc = fetchDoc(token.getDocumentId());
+        ESignDocument doc = fetchLiveDoc(token.getDocumentId());
         requireOpenForSigning(doc);
         return esignStorage.resolveSourceBytes(doc);
     }
@@ -160,7 +161,7 @@ public class ESignClientService {
     private ESignDocument docForView(String rawViewJwt) {
         ESignTokenService.ViewToken vt = tokenService.validateViewToken(rawViewJwt)
                 .orElseThrow(() -> new SecurityException("Invalid or expired view link"));
-        ESignDocument doc = fetchDoc(vt.documentId());
+        ESignDocument doc = fetchLiveDoc(vt.documentId());
         if (doc.getStatus() == ESignDocument.Status.CANCELLED)
             throw new SecurityException("This document was cancelled by the sender.");
         LocalDateTime revokedAt = doc.getViewLinksRevokedAt();
@@ -187,7 +188,7 @@ public class ESignClientService {
         if (field.getFilledBy() == ESignSignatureField.FilledBy.CREATOR)
             throw new SecurityException("This field is pre-filled by the sender and cannot be signed");
 
-        ESignDocument doc = fetchDoc(token.getDocumentId());
+        ESignDocument doc = fetchLiveDoc(token.getDocumentId());
         requireOpenForSigning(doc);
 
         // A signatory may only sign fields assigned to them. An unassigned field belongs to the
@@ -227,7 +228,7 @@ public class ESignClientService {
 
     public DocumentResponse submitDocument(String rawJwt, String ip, String ua) {
         ESignSigningToken token = validateToken(rawJwt);
-        ESignDocument doc = fetchDoc(token.getDocumentId());
+        ESignDocument doc = fetchLiveDoc(token.getDocumentId());
         requireOpenForSigning(doc);
         ESignDocument.Signatory signatory = resolveSignatory(doc, token);
 
@@ -398,7 +399,7 @@ public class ESignClientService {
         String docId = tokenService.extractDocumentIdFromToken(rawJwt)
                 .orElseThrow(() -> new SecurityException("Invalid or expired signing token"));
 
-        ESignDocument doc = fetchDoc(docId);
+        ESignDocument doc = fetchLiveDoc(docId);
 
         // This path accepts used/revoked links (uploads come after submitting), so check removal here.
         requireLinkHolderNotRemoved(doc, rawJwt);
@@ -499,7 +500,7 @@ public class ESignClientService {
         String docId = tokenService.extractDocumentIdFromToken(rawJwt)
                 .orElseThrow(() -> new SecurityException("Invalid or expired signing token"));
 
-        ESignDocument doc = fetchDoc(docId);
+        ESignDocument doc = fetchLiveDoc(docId);
         requireLinkHolderNotRemoved(doc, rawJwt);   // accepts used/revoked links, so check here
         return doc.getClientAttachments().stream()
                 .filter(a -> attachmentId.equals(a.getId()))
@@ -866,6 +867,19 @@ public class ESignClientService {
         } catch (Exception e) {
             log.warn("Could not notify sender about failed invite for doc {}: {}", doc.getId(), e.getMessage());
         }
+    }
+
+    /**
+     * {@link #fetchDoc} for everything a signing / view link can do: a deactivated or deleted
+     * organisation's documents can no longer be opened, signed or downloaded through a link
+     * (its users and API keys are already blocked; links were the gap).
+     */
+    private ESignDocument fetchLiveDoc(String docId) {
+        ESignDocument doc = fetchDoc(docId);
+        if (!orgAccess.orgUsable(doc.getOrgId()))
+            throw new SigningLinkException(SigningLinkException.Reason.INVALID,
+                    "This document is no longer available.");
+        return doc;
     }
 
     private ESignDocument fetchDoc(String docId) {

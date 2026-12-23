@@ -18,8 +18,16 @@ public interface EmailTemplateRepository extends MongoRepository<EmailTemplate, 
 
     Optional<EmailTemplate> findByIdAndDeletedFalse(String id);
 
-    /** INTERNAL system templates are resolved by their stable code. */
-    Optional<EmailTemplate> findByCodeAndDeletedFalse(String code);
+    /**
+     * A system template: by code, of type INTERNAL and owned by no organisation. System emails
+     * must resolve through this — never by code alone, which could match a tenant's template.
+     */
+    Optional<EmailTemplate> findFirstByCodeAndTypeAndOrganizationIdIsNullAndDeletedFalse(
+            String code, com.braify.shared.TemplateType type);
+
+    default Optional<EmailTemplate> findSystemTemplate(String code) {
+        return findFirstByCodeAndTypeAndOrganizationIdIsNullAndDeletedFalse(code, com.braify.shared.TemplateType.INTERNAL);
+    }
 
     /** Type-scoped listing — the user-facing template UI shows EXTERNAL only. */
     List<EmailTemplate> findByTypeAndDeletedFalseOrderByUpdatedAtDesc(TemplateType type);

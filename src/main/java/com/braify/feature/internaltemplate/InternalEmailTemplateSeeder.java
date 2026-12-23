@@ -63,7 +63,7 @@ public class InternalEmailTemplateSeeder implements CommandLineRunner {
         int created = 0, updated = 0;
         for (InternalTemplateProvider provider : providers) {
             for (InternalTemplateSeed seed : provider.internalTemplateSeeds()) {
-                EmailTemplate existing = emailTemplateRepository.findByCodeAndDeletedFalse(seed.code()).orElse(null);
+                EmailTemplate existing = emailTemplateRepository.findSystemTemplate(seed.code()).orElse(null);
                 if (existing == null) {
                     EmailTemplate t = new EmailTemplate();
                     t.setName(seed.name());

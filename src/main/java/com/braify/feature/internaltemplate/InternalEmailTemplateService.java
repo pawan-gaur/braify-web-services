@@ -23,6 +23,6 @@ public class InternalEmailTemplateService {
 
     /** Returns the INTERNAL template for the given code, if present and not deleted. */
     public Optional<EmailTemplate> find(String code) {
-        return repository.findByCodeAndDeletedFalse(code);
+        return repository.findSystemTemplate(code);
     }
 }

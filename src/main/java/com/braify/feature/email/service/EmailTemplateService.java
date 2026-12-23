@@ -107,6 +107,10 @@ public class EmailTemplateService {
         template.setCurrentVersion(0);
         template.setOrganizationId(currentUser.getOrganizationId());
         template.setCreatedBy(currentUser.getId());
+        // Never from the request body: system (INTERNAL) templates are created by the seeder only.
+        // A tenant-made "INTERNAL" template could otherwise be picked up as a platform email.
+        template.setType(com.braify.shared.TemplateType.EXTERNAL);
+        template.setCustomized(false);
         template.setCode(normalizeCode(template.getCode()));
         if (template.getCode() != null)
             assertCodeAvailable(currentUser.getOrganizationId(), template.getCode());

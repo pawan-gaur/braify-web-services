@@ -112,7 +112,7 @@ public class EmailDispatcher {
     public EmailSendResult sendHtmlEmail(String orgId, String email, List<String> ccEmails,
                                          String subject, String html, Map<String, Object> placeholders,
                                          String senderDisplayName, UnaryOperator<String> htmlTransform) {
-        String renderedSubject = replacePlaceholders(
+        String renderedSubject = replacePlaceholdersPlain(
                 isBlank(subject) ? DEFAULT_SUBJECT : subject, safePlaceholders(placeholders));
         String renderedHtml = applyTransform(
                 replacePlaceholders(html, safePlaceholders(placeholders)), htmlTransform);
@@ -132,7 +132,7 @@ public class EmailDispatcher {
                                                        String html, Map<String, Object> placeholders,
                                                        byte[] attachmentData, String attachmentFileName,
                                                        String senderDisplayName) {
-        String renderedSubject = replacePlaceholders(
+        String renderedSubject = replacePlaceholdersPlain(
                 isBlank(subject) ? DEFAULT_SUBJECT : subject, safePlaceholders(placeholders));
         String renderedHtml = replacePlaceholders(html, safePlaceholders(placeholders));
 
@@ -155,7 +155,7 @@ public class EmailDispatcher {
                                                         String subject, String html, Map<String, Object> placeholders,
                                                         Map<String, byte[]> attachmentsMap, String senderDisplayName,
                                                         UnaryOperator<String> htmlTransform) {
-        String renderedSubject = replacePlaceholders(
+        String renderedSubject = replacePlaceholdersPlain(
                 isBlank(subject) ? DEFAULT_SUBJECT : subject, safePlaceholders(placeholders));
         String renderedHtml = applyTransform(
                 replacePlaceholders(html, safePlaceholders(placeholders)), htmlTransform);
@@ -205,9 +205,9 @@ public class EmailDispatcher {
 
         OutboundEmail message = new OutboundEmail(
                 fromAddress, fromName, cfg.replyTo(), email, null,
-                replacePlaceholders(isBlank(subject) ? DEFAULT_SUBJECT : subject, values),
+                replacePlaceholdersPlain(isBlank(subject) ? DEFAULT_SUBJECT : subject, values),
                 replacePlaceholders(html, values), null,
-                isBlank(text) ? null : replacePlaceholders(text, values),
+                isBlank(text) ? null : replacePlaceholdersPlain(text, values),
                 Map.of("X-Entity-Ref-ID", java.util.UUID.randomUUID().toString()));
 
         EmailSendResult result = senderFactory.get(cfg.provider()).send(cfg, message);
@@ -222,7 +222,7 @@ public class EmailDispatcher {
                                                List<OutboundEmail.Attachment> attachments) {
         String htmlTemplateContent = loadHtmlContentFromS3(templateName);
         String renderedHtml = replacePlaceholders(htmlTemplateContent, safePlaceholders(placeholders));
-        String renderedSubject = replacePlaceholders(
+        String renderedSubject = replacePlaceholdersPlain(
                 isBlank(subject) ? DEFAULT_SUBJECT : subject, safePlaceholders(placeholders));
         return send(orgId, email, null, renderedSubject, renderedHtml, attachments, null);
     }
@@ -319,21 +319,37 @@ public class EmailDispatcher {
         return Optional.of(new OutboundEmail.Attachment(fileName, fileBytes));
     }
 
-    private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile("\\{\\{\\s*([^{}]+?)\\s*}}");
+    /** {@code {{{key}}}} (group 1, inserted as-is) or {@code {{key}}} (group 2, escaped in HTML). */
+    private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile(
+            "\\{\\{\\{\\s*([^{}]+?)\\s*}}}|\\{\\{\\s*([^{}]+?)\\s*}}");
 
     /**
-     * Fills {@code {{key}}} tokens (spaces inside the braces allowed, as in PDFs). A token with no
-     * value is removed — recipients used to receive "Hi {{first_name}}," whenever a value was
-     * missing; PDFs already render missing values as empty.
+     * Fills {@code {{key}}} tokens in an email's HTML body (spaces inside the braces allowed, as in
+     * PDFs). Values are text: they are HTML-escaped, so nothing a caller or a signer supplies can
+     * add markup or links. Two ways to insert HTML on purpose: a {@link SafeHtml} value (our own
+     * code), or a {@code {{{key}}}} token (the template author's choice). A token with no value is
+     * removed.
      */
     static String replacePlaceholders(String template, Map<String, Object> values) {
+        return fill(template, values, true);
+    }
+
+    /** As {@link #replacePlaceholders} for a subject or plain-text part: nothing is escaped. */
+    static String replacePlaceholdersPlain(String template, Map<String, Object> values) {
+        return fill(template, values, false);
+    }
+
+    private static String fill(String template, Map<String, Object> values, boolean html) {
         String text = Objects.toString(template, "");
         if (text.indexOf("{{") < 0) return text;
         java.util.regex.Matcher m = TOKEN.matcher(text);
         StringBuilder out = new StringBuilder(text.length());
         while (m.find()) {
-            Object v = values.get(m.group(1));
-            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(v == null ? "" : v.toString()));
+            boolean raw = m.group(1) != null;
+            Object v = values.get(raw ? m.group(1) : m.group(2));
+            String s = v == null ? "" : v.toString();
+            if (html && !raw && !(v instanceof SafeHtml)) s = SafeHtml.esc(s);
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(s));
         }
         m.appendTail(out);
         return out.toString();

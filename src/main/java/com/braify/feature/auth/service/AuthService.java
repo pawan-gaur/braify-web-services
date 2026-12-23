@@ -47,6 +47,7 @@ public class AuthService {
     private final SignerAuthService       signerAuthService;
     private final SignerInboxService      signerInboxService;
     private final com.braify.shared.AsyncRunner asyncRunner;
+    private final org.springframework.data.mongodb.core.MongoTemplate mongoTemplate;
     private final com.braify.security.OrgFeatureAccessService orgAccess;
     private final com.braify.feature.traffic.service.AccessEventService accessEvents;
 
@@ -275,12 +276,62 @@ public class AuthService {
                 .orElseThrow(() -> new RuntimeException("User not found"));
         if (!user.isActive()) throw new IllegalArgumentException("Account is disabled");
 
-        if (!mfaService.verifyCode(user, req.getCode())) {
+        // The second step is rate-limited like the first: a 6-digit code is guessable without it.
+        LocalDateTime now = LocalDateTime.now();
+        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
+            long mins = Duration.between(now, user.getLockedUntil()).toMinutes() + 1;
+            throw new IllegalArgumentException("Account locked due to too many failed attempts. Try again in " + mins + " minute(s).");
+        }
+        var lockout = platformSettingsService.getSettings().getSecurity().getLockout();
+        int maxAttempts = Math.max(1, lockout != null ? lockout.getMaxFailedAttempts() : 5);
+        int lockMinutes = lockout != null ? lockout.getLockoutMinutes() : 30;
+
+        // Claim the attempt BEFORE checking the code (one atomic step), so a burst of parallel
+        // guesses can't all be checked before the counter catches up.
+        AppUser claimed = mongoTemplate.findAndModify(
+                org.springframework.data.mongodb.core.query.Query.query(
+                        new org.springframework.data.mongodb.core.query.Criteria().andOperator(
+                                org.springframework.data.mongodb.core.query.Criteria.where("_id").is(user.getId())
+                                        .and("mfaFailedAttempts").not().gte(maxAttempts),
+                                // …and not while locked: a request that read the user just before
+                                // the lock was written must not get a fresh set of attempts.
+                                new org.springframework.data.mongodb.core.query.Criteria().orOperator(
+                                        org.springframework.data.mongodb.core.query.Criteria.where("lockedUntil").is(null),
+                                        org.springframework.data.mongodb.core.query.Criteria.where("lockedUntil").lte(now)))),
+                new org.springframework.data.mongodb.core.query.Update().inc("mfaFailedAttempts", 1),
+                org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true),
+                AppUser.class);
+        boolean outOfAttempts = claimed == null;
+
+        if (outOfAttempts || !mfaService.verifyCode(user, req.getCode())) {
             log.warn("MFA verification failed for '{}'", user.getEmail());
             auditLogService.logFailureByUser(user.getId(), user.getEmail(),
                     AuditLog.Action.LOGIN, AuditLog.ResourceType.SESSION, user, "Invalid MFA code");
+            if (outOfAttempts || claimed.getMfaFailedAttempts() >= maxAttempts) {
+                mongoTemplate.updateFirst(
+                        org.springframework.data.mongodb.core.query.Query.query(
+                                org.springframework.data.mongodb.core.query.Criteria.where("_id").is(user.getId())),
+                        new org.springframework.data.mongodb.core.query.Update()
+                                .set("mfaFailedAttempts", 0)
+                                .set("lockedUntil", now.plusMinutes(lockMinutes)),
+                        AppUser.class);
+                log.warn("Account locked for '{}' after {} wrong two-factor codes ({} min)",
+                        user.getEmail(), maxAttempts, lockMinutes);
+                auditLogService.logFailureByUser(user.getId(), user.getEmail(),
+                        AuditLog.Action.LOGIN, AuditLog.ResourceType.SESSION, user,
+                        "Account locked after " + maxAttempts + " wrong two-factor codes");
+                throw new IllegalArgumentException("Account locked due to too many failed attempts. Try again in "
+                        + lockMinutes + " minute(s).");
+            }
             throw new IllegalArgumentException("Invalid verification code");
         }
+        // Correct code: clear the counter (in the database and on the copy saved below).
+        mongoTemplate.updateFirst(
+                org.springframework.data.mongodb.core.query.Query.query(
+                        org.springframework.data.mongodb.core.query.Criteria.where("_id").is(user.getId())),
+                new org.springframework.data.mongodb.core.query.Update().set("mfaFailedAttempts", 0),
+                AppUser.class);
+        user.setMfaFailedAttempts(0);
         boolean viaEmailOtp = "EMAIL_OTP".equals(
                 jwtUtil.parseToken(req.getMfaToken()).get("firstFactor", String.class));
         return issueSession(user, req.getDeviceInfo(), ipAddress, true, false,

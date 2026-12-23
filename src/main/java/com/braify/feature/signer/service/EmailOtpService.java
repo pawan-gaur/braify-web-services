@@ -269,14 +269,14 @@ public class EmailOtpService implements InternalTemplateProvider {
                                String userAgent, LocalDateTime requestedAt) {
         Map<String, Object> vars = new HashMap<>();
         vars.put("organizationName", productName);
-        vars.put("brandMark",        brandMark());
+        vars.put("brandMark",        com.braify.config.infra.email.SafeHtml.of(brandMark()));
         vars.put("accent",           accent);
-        vars.put("footerContact",    footerContact());
-        // Names can be set by any sending org — escape so they can't inject HTML/links.
-        vars.put("recipientName",    org.springframework.web.util.HtmlUtils.htmlEscape(
-                recipientName != null && !recipientName.isBlank() ? recipientName.trim() : "there"));
+        vars.put("footerContact",    com.braify.config.infra.email.SafeHtml.of(footerContact()));
+        // Names can be set by any sending org — plain text here; the dispatcher escapes it in the
+        // HTML body (and leaves it readable in the plain-text part).
+        vars.put("recipientName",    recipientName != null && !recipientName.isBlank() ? recipientName.trim() : "there");
         vars.put("code",             code);
-        vars.put("codeBoxes",        codeBoxes(code));
+        vars.put("codeBoxes",        com.braify.config.infra.email.SafeHtml.of(codeBoxes(code)));
         vars.put("ttlMinutes",       String.valueOf(ttlMinutes));
         vars.put("accountEmail",     email);
         vars.put("requestedAt",      requestedAt.format(REQUESTED_FMT) + " UTC");
@@ -323,7 +323,7 @@ public class EmailOtpService implements InternalTemplateProvider {
     private String brandMark() {
         String initial = productName.isBlank() ? "B" : productName.trim().substring(0, 1).toUpperCase();
         return "<div style=\"width:28px;height:28px;line-height:28px;border-radius:7px;background:" + accent
-                + ";color:#fff;text-align:center;font-weight:700;font-size:14px;\">" + initial + "</div>";
+                + ";color:#fff;text-align:center;font-weight:700;font-size:14px;\">" + com.braify.config.infra.email.SafeHtml.esc(initial) + "</div>";
     }
 
     /** "Need help? support@… · address" — each part only when configured. */
@@ -335,7 +335,7 @@ public class EmailOtpService implements InternalTemplateProvider {
         if (hasS) sb.append("<span>Need help? <a href=\"mailto:").append(supportEmail).append("\" style=\"color:")
                     .append(accent).append(";font-weight:600;text-decoration:none;\">").append(supportEmail).append("</a></span>");
         if (hasS && hasA) sb.append("<span style=\"color:#CBD5E1;\"> · </span>");
-        if (hasA) sb.append("<span>").append(postalAddress).append("</span>");
+        if (hasA) sb.append("<span>").append(com.braify.config.infra.email.SafeHtml.esc(postalAddress)).append("</span>");
         return sb.append("</div>").toString();
     }
 

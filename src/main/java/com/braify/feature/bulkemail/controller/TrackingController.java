@@ -44,7 +44,7 @@ public class TrackingController {
         try {
             eventService.recordOpen(token, clientIp(req), req.getHeader(HttpHeaders.USER_AGENT));
         } catch (Exception e) {
-            log.warn("open-track failed for {}: {}", token, e.getMessage());
+            log.warn("open-track failed: {}", e.getMessage());   // never log the token
         }
         return ResponseEntity.ok()
                 .contentType(MediaType.IMAGE_GIF)
@@ -67,7 +67,7 @@ public class TrackingController {
         try {
             eventService.recordClick(token, url, clientIp(req), req.getHeader(HttpHeaders.USER_AGENT));
         } catch (Exception e) {
-            log.warn("click-track failed for {}: {}", token, e.getMessage());
+            log.warn("click-track failed: {}", e.getMessage());   // never log the token
         }
         try {
             return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(url)).build();
@@ -90,7 +90,7 @@ public class TrackingController {
         try {
             email = eventService.recordUnsubscribe(token, clientIp(req), req.getHeader(HttpHeaders.USER_AGENT));
         } catch (Exception e) {
-            log.warn("unsubscribe failed for {}: {}", token, e.getMessage());
+            log.warn("unsubscribe failed: {}", e.getMessage());   // never log the token
             email = null;
         }
         String who = (email != null && !email.isBlank()) ? escape(email) : "This address";

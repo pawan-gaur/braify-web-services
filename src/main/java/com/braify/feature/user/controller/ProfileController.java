@@ -195,6 +195,6 @@ public class ProfileController {
     public ResponseEntity<?> myAuditLog(Authentication auth) {
         AppUser user = me(auth);
         log.debug("GET /api/profile/me/audit caller='{}'", user.getEmail());
-        return ResponseEntity.ok(auditLogService.getForResource(user.getId()));
+        return ResponseEntity.ok(auditLogService.getForOwnAccount(user));
     }
 }

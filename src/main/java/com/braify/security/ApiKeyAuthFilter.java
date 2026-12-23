@@ -81,8 +81,19 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             OrgApiKey key = orgApiKeyService.validateKey(apiKey);
 
             // Detect feature from URL
-            String path    = request.getRequestURI();
+            // The decoded path the request is ROUTED by — never the raw URI, where
+            // "/api/external/%70df/…" reaches the PDF endpoints without looking like them.
+            String path    = servletPath;
             String feature = detectFeature(path);
+
+            // Every external endpoint belongs to a feature. No match = no such endpoint: refuse
+            // rather than let the key through unchecked.
+            if (feature == null) {
+                orgApiKeyService.recordRejectedCall(key.getId());
+                writeJson(response, HttpServletResponse.SC_NOT_FOUND,
+                        Map.of("error", "Unknown API endpoint"));
+                return;
+            }
 
             // Check the key is permitted to access this feature
             if (feature != null) {
@@ -177,13 +188,18 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
      *   <li>{@code /api/external/esign/**} → E_SIGN</li>
      * </ul>
      */
-    private static String detectFeature(String path) {
+    static String detectFeature(String path) {
         if (path == null) return null;
-        if (path.startsWith("/api/external/pdf"))    return "PDF_TEMPLATES";
-        if (path.startsWith("/api/external/email"))  return "EMAIL_TEMPLATES";
-        if (path.startsWith("/api/external/esign"))  return "E_SIGN";
-        if (path.startsWith("/api/external/files"))  return "FILE_STORAGE";
+        if (under(path, "/api/external/pdf"))    return "PDF_TEMPLATES";
+        if (under(path, "/api/external/email"))  return "EMAIL_TEMPLATES";
+        if (under(path, "/api/external/esign"))  return "E_SIGN";
+        if (under(path, "/api/external/files"))  return "FILE_STORAGE";
         return null;
+    }
+
+    /** True for {@code prefix} itself or anything below it ({@code prefix + "/…"}). */
+    private static boolean under(String path, String prefix) {
+        return path.equals(prefix) || path.startsWith(prefix + "/");
     }
 
     private static void writeJson(HttpServletResponse response, int status, Map<String, ?> body)

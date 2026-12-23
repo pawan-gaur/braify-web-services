@@ -132,6 +132,7 @@ public class AzureBlobUploader implements CloudUploader {
     private final ConcurrentHashMap<String, BlobServiceClient> serviceClients = new ConcurrentHashMap<>();
 
     private BlobClient buildBlobClient(String connectionString, String container, String blobName) {
+        CloudCredentialHosts.assertAzureConnectionString(connectionString);   // never an arbitrary endpoint
         BlobServiceClient serviceClient = serviceClients.computeIfAbsent(
                 CloudClientKeys.of("azure", null, connectionString),
                 k -> new BlobServiceClientBuilder()

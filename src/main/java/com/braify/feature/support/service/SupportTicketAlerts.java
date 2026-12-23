@@ -174,7 +174,7 @@ public class SupportTicketAlerts implements InternalTemplateProvider {
     }
 
     private static String esc(String s) {
-        return s == null ? "" : HtmlUtils.htmlEscape(s, "UTF-8");
+        return s == null ? "" : s;   // plain text — EmailDispatcher HTML-escapes placeholder values
     }
 
     // ── INTERNAL template ────────────────────────────────────────────────────

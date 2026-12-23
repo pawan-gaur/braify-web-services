@@ -31,6 +31,10 @@ public class PublicBrandingController {
 
     private final OrgBrandingService brandingService;
 
+    /** The only content types this endpoint will label as an image (see {@link #logo}). */
+    static final java.util.Set<String> SAFE_IMAGE_TYPES = java.util.Set.of(
+            "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml");
+
     @Operation(summary = "Get an organisation's logo image")
     @GetMapping("/{orgId}/logo")
     public ResponseEntity<byte[]> logo(@PathVariable String orgId) {
@@ -39,9 +43,18 @@ public class PublicBrandingController {
             if (data == null || data.bytes() == null || data.bytes().length == 0) {
                 return ResponseEntity.notFound().build();
             }
-            return ResponseEntity.ok()
-                    .contentType(MediaType.parseMediaType(
-                            data.contentType() != null ? data.contentType() : "image/png"))
+            // This is served from the app's own origin, so the bytes must never be able to act as
+            // a page there: only known image types are sent as such (anything else downloads as a
+            // file), and the sandbox policy stops script in an SVG opened directly from running
+            // with access to a signed-in user's session. <img> tags and emails are unaffected.
+            String type = data.contentType() != null ? data.contentType().trim().toLowerCase(java.util.Locale.ROOT) : "image/png";
+            boolean image = SAFE_IMAGE_TYPES.contains(type);
+            ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
+                    .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+                    .header("X-Content-Type-Options", "nosniff");
+            if (!image) ok.header("Content-Disposition", "attachment; filename=\"logo\"");
+            return ok
+                    .contentType(image ? MediaType.parseMediaType(type) : MediaType.APPLICATION_OCTET_STREAM)
                     .cacheControl(CacheControl.maxAge(Duration.ofHours(6)).cachePublic())
                     .body(data.bytes());
         } catch (Exception e) {

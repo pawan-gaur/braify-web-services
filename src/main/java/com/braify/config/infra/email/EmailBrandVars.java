@@ -31,17 +31,17 @@ public class EmailBrandVars {
 
         boolean hostedLogo = notBlank(logo) && (logo.startsWith("http://") || logo.startsWith("https://"));
         String brandMark = hostedLogo
-                ? "<img src=\"" + logo + "\" alt=\"\" width=\"34\" height=\"34\" style=\"width:34px;height:34px;border-radius:8px;object-fit:contain;display:block;\">"
-                : "<div style=\"width:34px;height:34px;line-height:34px;border-radius:8px;background:" + accent + ";color:#fff;text-align:center;font-weight:700;font-size:16px;\">" + initial + "</div>";
+                ? "<img src=\"" + com.braify.config.infra.email.SafeHtml.esc(logo) + "\" alt=\"\" width=\"34\" height=\"34\" style=\"width:34px;height:34px;border-radius:8px;object-fit:contain;display:block;\">"
+                : "<div style=\"width:34px;height:34px;line-height:34px;border-radius:8px;background:" + accent + ";color:#fff;text-align:center;font-weight:700;font-size:16px;\">" + com.braify.config.infra.email.SafeHtml.esc(initial) + "</div>";
 
         Map<String, Object> m = new HashMap<>();
         m.put("organizationName", orgName != null ? orgName : "");
         m.put("orgName",          orgName != null ? orgName : "");
-        m.put("brandMark",        brandMark);
+        m.put("brandMark",        com.braify.config.infra.email.SafeHtml.of(brandMark));
         m.put("accent",           accent);
         m.put("accentSoft",       hexToRgba(accent, 0.10));
         m.put("accentBorder",     hexToRgba(accent, 0.55));
-        m.put("footerContact",    buildFooterContact(b, accent));
+        m.put("footerContact",    com.braify.config.infra.email.SafeHtml.of(buildFooterContact(b, accent)));
         return m;
     }
 
@@ -56,11 +56,11 @@ public class EmailBrandVars {
         boolean hasS = notBlank(support), hasA = notBlank(address);
         if (!hasS && !hasA) return "";
         StringBuilder sb = new StringBuilder("<div style=\"font-size:11.5px;line-height:1.7;color:#94A3B8;\">");
-        if (hasS) sb.append("<span>Need help? <a href=\"mailto:").append(support)
+        if (hasS) sb.append("<span>Need help? <a href=\"mailto:").append(com.braify.config.infra.email.SafeHtml.esc(support))
                     .append("\" style=\"color:").append(accent).append(";font-weight:600;text-decoration:none;\">")
-                    .append(support).append("</a></span>");
+                    .append(com.braify.config.infra.email.SafeHtml.esc(support)).append("</a></span>");
         if (hasS && hasA) sb.append("<span style=\"color:#CBD5E1;\"> · </span>");
-        if (hasA) sb.append("<span>").append(address).append("</span>");
+        if (hasA) sb.append("<span>").append(com.braify.config.infra.email.SafeHtml.esc(address)).append("</span>");
         return sb.append("</div>").toString();
     }
 
